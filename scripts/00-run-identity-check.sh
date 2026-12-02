@@ -1,49 +1,154 @@
 #!/usr/bin/env bash
-# Methylation array (IDAT) vs sequencing (VCF) sample identity check.
+# Methylation array vs sequencing sample identity check, end to end.
+#
+#   01  CRAM            -> sequencing VCF at the SNP panel      (bcftools)
+#   02  rs-probe betas  -> array VCF on GRCh38, oriented        (R)
+#   03  the two VCFs    -> concordance and best match           (R)
+#
+# EVERY path the pipeline touches is declared in the block below and passed
+# to the steps explicitly. The steps themselves have no built-in locations,
+# so this file is the only one to edit when inputs move.
+#
+# Run it from the repo root inside the project container, which has bcftools,
+# samtools and R. This script does not wrap itself in docker.
+#
+# Step 01 is slow, so a CRAM whose VCF is already in --vcf-dir is skipped
+# unless --with-call is given. Add a CRAM to data/cram (see
+# scripts/data/fetch_crams.sh) and it is picked up on the next run.
 #
 # Beta extraction is NOT done here. It comes from the methylation
-# preprocessing tool (01-preprocess-illumina-arrays.R), which already writes
-# the identity-SNP panel:
-#   <base>-<dataset>-methyl-snps.parquet          minfi::getSnpBeta()
-#   <base>-<dataset>-methyl-snp-p-values.parquet  detection p-values
-# Point --betas at the first of those.
+# preprocessing tool (01-preprocess-illumina-arrays.R), which writes the
+# identity-SNP panel as a parquet pair per array type:
+#   <prefix>-<array>-methyl-snps.parquet          minfi::getSnpBeta()
+#   <prefix>-<array>-methyl-snp-p-values.parquet  detection p-values
 #
 # WHY NOT NGSCheckMate / somalier
 # -------------------------------
-# Not a file-format problem, so an intermediate VCF does not fix it.
-# NGSCheckMate matches samples on a fixed 20,920-SNP panel
-# ($NCM_SNP_DIR/SNP_GRCh38_hg38_wChr.bed). EPIC arrays carry 59 'rs' identity
-# probes. The intersection is ZERO -- verified by rsID against the panel
-# shipped in this image. Rendering the array calls as a VCF still leaves zero
-# shared sites. somalier has the same shape of problem (its own fixed panel).
-# The comparison therefore runs on the 59 array probes directly, via
-# omicsPrint, which exists for this cross-omics case and is in the image.
+# Both match on their own fixed panels. NGSCheckMate's 20,920-SNP GRCh38
+# panel shares exactly ONE site (rs3818562) with the 65 'rs' identity probes
+# the arrays carry, and somalier has the same shape of problem. The fix is
+# upstream, in what gets called: the panel BED below is the NGSCheckMate panel
+# with the 64 missing array sites appended, so the sequencing VCFs now carry
+# the array's sites and the two can be compared directly. The comparison
+# itself runs here rather than through either tool, because 65 sites is far
+# below what their thresholds were calibrated on.
 #
-#   scripts/00-run-identity-check.sh --betas path/to/*-methyl-snps.parquet \
-#                                    [--no-assume-homref]
+#   scripts/00-run-identity-check.sh [--cram FILE] [--cram-dir DIR]
+#       [--snp-dir DIR]
+#       [--prefix P] [--vcf-dir DIR] [--out-dir DIR] [--with-call]
+#       [--no-assume-homref] [--array-vs-array] [--jobs N]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-D=scripts/docker-run.sh
-mkdir -p outputs
 
-BETAS=""; PASS=()
+# ===================== paths: the one place to edit ======================
+# Sequencing side. Every CRAM in CRAM_DIR is called; --cram restricts to one.
+CRAM_DIR=data/cram
+CRAM=""
+REF=data/Homo_sapiens_assembly38.fasta
+CHR_LIST=data/chr_list.txt
+PANEL_BED=data/SNP_hg38_liftover_wChr_plus_methyl.bed
+VCF_DIR=data/vcfs
+
+# Methylation side
+SNP_DIR=data/methylation-snps
+PREFIX=test
+
+# Supplies the seq_assay column (experimental_strategy) only -- the
+# MATCH/MISMATCH call is made from the data. Set to "" to run without it.
+SEQ_MANIFEST=data/vcf_sample_map.tsv
+
+# Outputs
+OUT_DIR=outputs
+JOBS=8
+ARRAY_VS_ARRAY=FALSE
+ASSUME_HOMREF=TRUE
+WITH_CALL=0
+# =========================================================================
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --betas) BETAS="$2"; shift 2 ;;
-    *) PASS+=("$1"); shift ;;
+    --cram)             CRAM="$2";    shift 2 ;;
+    --cram-dir)         CRAM_DIR="$2"; shift 2 ;;
+    --snp-dir)          SNP_DIR="$2"; shift 2 ;;
+    --prefix)           PREFIX="$2";  shift 2 ;;
+    --vcf-dir)          VCF_DIR="$2"; shift 2 ;;
+    --out-dir)          OUT_DIR="$2"; shift 2 ;;
+    --panel-bed)        PANEL_BED="$2"; shift 2 ;;
+    --ref)              REF="$2";     shift 2 ;;
+    --chr-list)         CHR_LIST="$2"; shift 2 ;;
+    --jobs)             JOBS="$2";    shift 2 ;;
+    --with-call)        WITH_CALL=1;  shift ;;
+    --no-assume-homref) ASSUME_HOMREF=FALSE; shift ;;
+    --array-vs-array)   ARRAY_VS_ARRAY=TRUE; shift ;;
+    -h|--help)          sed -n '2,40p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
-[[ -n "$BETAS" ]] || { echo "usage: $0 --betas <*-methyl-snps.parquet>" >&2; exit 2; }
 
-echo "### 1/4  array genotype calls (+ genotype VCF)"
-$D Rscript scripts/03-call-snp-genotypes.R --betas "$BETAS"
+# Derived output paths, so each step is told exactly where to write.
+SITES_BED="${OUT_DIR}/array_rs_sites.bed"
+TIDY_TSV="${OUT_DIR}/array_genotypes_hg38.tsv"
+CONCORDANCE_TSV="${OUT_DIR}/identity_concordance.tsv"
+BEST_MATCH_TSV="${OUT_DIR}/identity_best_match.tsv"
+ARRAY_PAIRS_TSV="${OUT_DIR}/identity_array_pairs.tsv"
 
-echo "### 2/4  rs probe -> GRCh38 coordinates"
-$D python3 -I scripts/02-rs-positions-hg38.py outputs/rs_probe_ids.txt
+for t in bcftools samtools Rscript; do
+  command -v "$t" >/dev/null || {
+    echo "$t not found -- run this from inside the project container" >&2
+    exit 1; }
+done
+[[ -d "$SNP_DIR" ]] || { echo "no such --snp-dir: $SNP_DIR" >&2; exit 2; }
+mkdir -p "$OUT_DIR" "$VCF_DIR"
 
-echo "### 3/4  re-emit genotype VCF now that coordinates exist"
-$D Rscript scripts/03-call-snp-genotypes.R --betas "$BETAS"
+shopt -s nullglob
+if [[ -n "$CRAM" ]]; then
+  crams=( "$CRAM" )
+else
+  crams=( "$CRAM_DIR"/*.cram )
+fi
 
-echo "### 4/4  sequencing genotypes + concordance"
-$D bash scripts/04-extract-vcf-genotypes.sh
-$D Rscript scripts/05-compare-identity.R "${PASS[@]:-}"
+echo "### 1/3  sequencing VCFs from ${#crams[@]} CRAM(s)"
+called=0
+for cram in "${crams[@]}"; do
+  sample="$(basename "$cram" .cram)"
+  seq_vcf="${VCF_DIR}/${sample}.bcf.called.vcf"
+  # A VCF already here may predate the combined panel, so --with-call forces
+  # a recall rather than leaving a stale one in place.
+  if [[ -s "$seq_vcf" && $WITH_CALL -eq 0 ]]; then
+    echo "    skip ${sample} ($(basename "$seq_vcf") exists; --with-call to recall)"
+    continue
+  fi
+  echo "    calling ${sample}"
+  bash scripts/01-call-seq-vcf.sh \
+    --cram "$cram" \
+    --bed "$PANEL_BED" \
+    --ref "$REF" \
+    --chr-list "$CHR_LIST" \
+    --out "$seq_vcf" \
+    --parts-dir "${OUT_DIR}/pileup-parts/${sample}" \
+    --jobs "$JOBS"
+  called=$(( called + 1 ))
+done
+echo "    called ${called} of ${#crams[@]}"
+
+echo "### 2/3  methylation rs probes -> GRCh38 array VCF"
+Rscript scripts/02-methyl-snps-to-vcf.R \
+  --snp_dir "$SNP_DIR" \
+  --prefix "$PREFIX" \
+  --sites "$PANEL_BED" \
+  --seq_vcf_dir "$VCF_DIR" \
+  --vcf_out_dir "$OUT_DIR" \
+  --sites_out "$SITES_BED" \
+  --tidy_out "$TIDY_TSV"
+
+echo "### 3/3  compare the VCFs"
+Rscript scripts/03-compare-vcfs.R \
+  --array_vcf_dir "$OUT_DIR" \
+  --seq_vcf_dir "$VCF_DIR" \
+  --sites "$SITES_BED" \
+  --concordance_out "$CONCORDANCE_TSV" \
+  --best_match_out "$BEST_MATCH_TSV" \
+  --assume_homref "$ASSUME_HOMREF" \
+  --array_vs_array "$ARRAY_VS_ARRAY" \
+  --array_pairs_out "$ARRAY_PAIRS_TSV" \
+  --seq_manifest "$SEQ_MANIFEST"
