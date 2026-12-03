@@ -38,13 +38,7 @@ coordinate or panel problem at specific sites, not a failure of the method.
 ### Orientation, and the bisulfite problem
 
 A beta does not say which allele it counts, and the two possible answers give
-opposite homozygotes. This used to be settled per site by asking which
-orientation put the array's allele frequency closer to the sequencing
-cohort's. That was never better than a guess — on this cohort it agreed with
-the chemistry at 105 of 186 sites, which is a coin toss — and at a SNP near
-MAF 0.5 the two orientations are indistinguishable by construction.
-
-It is now read off the chemistry instead. An Infinium probe anneals to one
+opposite homozygotes. This is read off the chemistry. An Infinium probe anneals to one
 strand of bisulfite-converted DNA, and which strand that is fixes which
 allele a high beta reports. Because a probe is the reverse complement of a
 converted template it is G-poor in a specific, checkable way, so aligning the
@@ -111,7 +105,10 @@ Note that the dbSNP allele columns in
 appended array sites** (it has `rs845016` as C/A, `rs7746156` as T/A,
 `rs11249206` as C/G, where the sequencing data says C/T, T/C and C/T). All 65
 array sites are transitions. `02` names alleles from the sequencing VCFs and
-falls back to the chemistry table's reference base, never to those columns.
+falls back to the chemistry table's reference base, never to those columns. 
+These ALT alleles were retrieved from Ensembl and can be updated.
+
+## Why not NGSCheckMate or Somalier
 
 Neither NGSCheckMate nor somalier can do this comparison, even though both are
 in the image. Each matches on its own fixed panel, and NGSCheckMate's 20,920
@@ -196,6 +193,8 @@ copy them into the open-access prefix.
 
 ### Test data and input files
 
+Two commands split the download so that the methylation SNPs are downloaded into the correct subdirectory: 
+
 ```
 aws s3 sync s3://bti-openaccess-us-east-1-bti-bfx/tmp-methyl-snps/ data/ \
   --profile cnh-sso --exclude "*methyl-snp*"
@@ -204,7 +203,7 @@ aws s3 sync s3://bti-openaccess-us-east-1-bti-bfx/tmp-methyl-snps/ data/methylat
   --profile cnh-sso --exclude "*" --include "*methyl-snp*"
 ```
 
-12 objects, 3.0 GiB, almost all of it the reference FASTA:
+12 objects, 3.0 GiB:
 
 | Object | Goes to | What it is |
 | --- | --- | --- |
@@ -214,15 +213,12 @@ aws s3 sync s3://bti-openaccess-us-east-1-bti-bfx/tmp-methyl-snps/ data/methylat
 | `test-*-methyl-snp{s,-p-values}.parquet` | `data/methylation-snps/` | the `rs` probe betas and detection p-values, six files, one pair per array type |
 | `vcf_sample_map.tsv` | `data/` | bioassay to donor and assay type, which supplies the `seq_assay` column |
 
-The objects sit flat at the prefix, so the two commands split them: the
-parquets into `data/methylation-snps/`, everything else into `data/`. The syncs only transfer what changed, so they
-are cheap to re-run.
 
 #### Where the methylation data comes from
 
 The `rs` probe parquets are the identity-SNP panel extracted during
 methylation preprocessing, covering the **OpenPedCan test methylation
-dataset** plus a number of **Rare Brain Tumor** samples — 43 array samples in
+dataset** plus a number of **Rare Brain Tumor Program** samples — 43 array samples in
 all, 12 on 450k, 14 on EPICv1 and 17 on EPICv2. Producing them from IDATs is
 a separate job, handled by the methylation preprocessing tool rather than
 here; this pipeline takes the parquet pair as given.
@@ -231,7 +227,7 @@ Not in that prefix: the CRAMs, for the reason above.
 
 ### Sequencing: CRAMs from S3
 
-These come from the private harmonised bucket, never the open-access prefix.
+These come from the private harmonised bucket.
 
 `scripts/data/fetch_crams.sh` downloads the CRAMs and, where S3 has one, the
 `.crai` beside it. It needs a valid SSO session (`aws sso login --profile
@@ -256,37 +252,18 @@ rather than silently omitted.
 ### Indexing
 
 Most CRAMs in the bucket have no `.crai`, and step `01` cannot run without
-one: it calls `bcftools mpileup -r <chr>` per chromosome in parallel, which
-needs the index to seek. Downloading and indexing are deliberately separate,
-so a missing samtools cannot interrupt a long download.
+one. Call this from INSIDE the docker container: 
 
 ```
 scripts/data/index_crams.sh
 ```
 
-Run it inside the container, since it needs samtools. It skips anything
-already indexed, so it is safe to re-run; `--force` rebuilds and `--jobs N`
-sets the thread count. Indexing needs no reference FASTA, reads each CRAM
-once, and writes a few MB — a couple of minutes for a 20–30 GB file.
-
 ### Reference genome
 
 Step `01` needs **`Homo_sapiens_assembly38.fasta`** — the Broad / Kids First
-GRCh38 build, including the ALT contigs, about 3.2 GB.
+GRCh38 build, including the ALT contigs, about 3.2 GB. 
+This came from CAVATICA and is the build the CRAMs were aligned to. 
 
-**Get it from the CAVATICA project**, not from a public mirror. The RBT CRAMs
-were produced by the Kids First alignment workflow on CAVATICA against the
-copy sitting at `/sbgenomics/Projects/<project-id>/Homo_sapiens_assembly38.fasta`,
-and that is the copy that is known to match. Download it to `data/`
-alongside the CRAMs.
-
-It has to be that exact FASTA, not merely some GRCh38. CRAM is
-reference-compressed: the reads are stored as differences from the reference,
-so decoding needs the same sequence the aligner used, byte for byte. Each
-`@SQ` line in the CRAM header carries an `M5` checksum of its contig, and
-`samtools`/`bcftools` will refuse or silently produce wrong bases if those do
-not match. A GENCODE or UCSC GRCh38 FASTA differs in contig set, naming and
-soft-masking and will not work, even though it is the same assembly.
 
 To see what a CRAM expects:
 
@@ -300,24 +277,7 @@ takes about a minute.
 ### Chromosome list
 
 `data/chr_list.txt` is one contig per line and sets what step `01` calls
-over. It also came from the CAVATICA project. The current list is 23 entries,
-`chr1`–`chr22` and `chrX`. No `chrY`, and no ALT contigs — which means the 6
-panel sites on `chr1_KI270766v1_alt` and `chr19_KI270938v1_alt` are not
-called. That is harmless, and matches how the existing cohort VCFs were
-produced.
-
-### Methylation
-
-The `rs` probe betas come from the methylation preprocessing tool as a parquet
-pair per array type, currently staged in `data/methylation-snps/`:
-
-```
-<prefix>-<array>-methyl-snps.parquet          minfi::getSnpBeta()
-<prefix>-<array>-methyl-snp-p-values.parquet  detection p-values
-```
-
-They come down with the sync above — see *Where the methylation data comes
-from*.
+over. It also came from the CAVATICA project. 
 
 ## Why only WGS works
 
@@ -342,18 +302,6 @@ single site NGSCheckMate's panel already shared, for the same reason: it is in
 an exon. RNA-Seq is the same or worse, since a site also has to be expressed.
 Observed shared-site counts bear this out: WGS samples share 58–62 of 65,
 while WXS lands at 1–2 and RNA-Seq at 1–3.
-
-This matters because a one-site comparison agrees perfectly about a third of
-the time. Left unguarded, a WXS sample scores `het_agree` 1.0 and outranks a
-genuine 60-site WGS match. `--min_sites` exists to stop that: pairs below it
-are called `insufficient_sites`, and are set aside *before* the best hit is
-chosen rather than after.
-
-The route around it is to go through the sequencing side. The NGSCheckMate
-panel *was* selected to sit in exonic sequence — ~93% of its 20,984 sites are
-exome-captured — so WXS and RNA-Seq can be compared against a WGS sample on
-those sites, and a WGS sample can be compared against the array on the 65.
-That chain is not part of this pipeline.
 
 ## The pipeline
 
@@ -415,7 +363,7 @@ bash scripts/data/fetch_crams.sh
 
 # from here on, inside the container
 scripts/data/index_crams.sh
-scripts/00-run-identity-check.sh --array-vs-array
+scripts/00-run-identity-check.sh --array-vs-array --assume-homeref
 ```
 
 ### Reading the output
