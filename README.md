@@ -438,7 +438,7 @@ bash scripts/data/fetch_crams.sh
 
 # from here on, inside the container
 scripts/data/index_crams.sh
-scripts/00-run-identity-check.sh --array-vs-array --assume-homeref
+scripts/00-run-identity-check.sh --array-vs-array --assume-homref
 ```
 
 ### Reading the output
