@@ -14,14 +14,104 @@ puts both sides on GRCh38 as VCFs, and compares them genotype by genotype.
 
 Two numbers come out of each comparison:
 
-* **concordance** — exact agreement of the ALT dosages (0, 1, 2)
 * **het_agree** — agreement on heterozygous vs homozygous
+* **concordance** — exact agreement of the ALT dosages (0, 1, 2), over the
+  sites whose orientation could be settled
 
-`het_agree` is the one to trust. The array reports allele dosage but cannot
-say which homozygote carries the reference allele, so the 0/0 and 1/1 labels
-have to be oriented against the sequencing data; `het_agree` is invariant to
-a residual flip and `concordance` is not. In practice a true match scores
-~0.93–0.97 on `het_agree` and ~0.70–0.78 on `concordance`.
+`het_agree` is the one the verdict is made on, and the one the best match is
+ranked by. The array reports allele dosage but cannot say on its own which
+homozygote carries the reference allele, so the 0/0 and 1/1 labels have to be
+oriented before a dosage means anything; `het_agree` is invariant to that
+labelling and `concordance` is not. Orientation is read off the probe
+chemistry — see *Orientation, and the bisulfite problem* below — so every
+placed site is oriented and `n_sites_oriented` normally equals `n_sites`. A
+site whose sequencing `REF`/`ALT` names different alleles from the ones its
+probe distinguishes is marked `INFO/FLIP=.` by `02` and left out of
+`concordance` by `03` rather than forced.
+
+A true match therefore scores the same on both: on the two known matched
+pairs in the test set, `concordance` equals `het_agree` exactly (0.967 and
+0.932), every residual disagreement being a real genotype difference rather
+than a labelling error. A `concordance` well below `het_agree` now means a
+coordinate or panel problem at specific sites, not a failure of the method.
+
+### Orientation, and the bisulfite problem
+
+A beta does not say which allele it counts, and the two possible answers give
+opposite homozygotes. This used to be settled per site by asking which
+orientation put the array's allele frequency closer to the sequencing
+cohort's. That was never better than a guess — on this cohort it agreed with
+the chemistry at 105 of 186 sites, which is a coin toss — and at a SNP near
+MAF 0.5 the two orientations are indistinguishable by construction.
+
+It is now read off the chemistry instead. An Infinium probe anneals to one
+strand of bisulfite-converted DNA, and which strand that is fixes which
+allele a high beta reports. Because a probe is the reverse complement of a
+converted template it is G-poor in a specific, checkable way, so aligning the
+probe sequence back to GRCh38 under that rule recovers the strand outright.
+All 189 `rs` probes across the three platforms place at a perfect match.
+
+Polarity then follows from the design type, and it is not uniform: a Type II
+probe reads green for a template `G`, so a high beta is a template `G`,
+whereas a Type I probe's alleles are built into its two probe sequences and
+`minfi` takes `AddressB` as the methylated channel — which runs template-`A`
+on 450k, template-`G` on EPICv1 and both on EPICv2. Anything that assumed one
+rule for all three would be wrong on two of them.
+
+**The bisulfite confound.** A C/T SNP read on the strand carrying the C
+cannot be genotyped after bisulfite treatment at all: an unmethylated C
+allele converts to T and reads as the T allele, so the probe measures
+methylation and genotype together and separates neither. The escape is that
+every `rs` SNP is a transition, so the same SNP presents as A/G on the other
+strand, where the chemistry touches neither allele — and Illumina designs the
+probe onto that strand. **This is checked rather than assumed**: the
+`confounded` column is `FALSE` for all 189 probes on 450k, EPICv1 and EPICv2.
+It is kept because a future platform is not bound by what these three did,
+and `02` drops a confounded probe unless `--allow_confounded` is passed,
+since such a probe cannot be scored as either thing.
+
+The allele-frequency comparison survives as a cross-check rather than a
+decision. Where a site carries at least `--min_flip_seq` sequencing genotypes
+and clears `--flip_margin`, a disagreement with the chemistry is reported and
+marked `INFO/AFCHK=1` — it points at a wrong coordinate or a stale table, and
+does not change the call.
+
+#### The chemistry table
+
+`outputs/array_rs_probe_chemistry.tsv` holds the result: one row per probe, with
+the strand it anneals to, the plus-strand allele a high beta reports, the
+allele pair presented to the extension reaction, and the `confounded` flag.
+
+Every column is a property of the probe design and the chemistry. Nothing in
+it depends on a cohort, a sample or a CRAM, so **the same table serves any
+450k/EPICv1/EPICv2 dataset** — orientation against a given VCF is derived per
+run by comparing `high_beta_allele` to whatever `REF`/`ALT` that VCF names.
+
+It is generated once per platform, not per run:
+
+```
+Rscript scripts/lib/make_probe_chemistry.R \
+  --sites data/SNP_hg38_liftover_wChr_plus_methyl.bed \
+  --ref data/Homo_sapiens_assembly38.fasta \
+  --out outputs/array_rs_probe_chemistry.tsv
+```
+
+Its header records what it is pinned to, and each of these means regenerate
+it: the **genome build** (strand is near-always preserved across a liftover,
+but not guaranteed); the **beta definition**, `minfi::getSnpBeta` — a
+different upstream extractor such as SeSAMe could invert the polarity; the
+**manifest package versions**, since probe membership and the EPICv2 probe
+suffixes move between releases; and the **array types covered**, since a new
+platform needs a regeneration run rather than an edit. `02` refuses to run if
+the table's coordinates disagree with the panel BED, and reports any measured
+probe the table does not cover.
+
+Note that the dbSNP allele columns in
+`data/SNP_hg38_liftover_wChr_plus_methyl.bed` are **wrong for many of the
+appended array sites** (it has `rs845016` as C/A, `rs7746156` as T/A,
+`rs11249206` as C/G, where the sequencing data says C/T, T/C and C/T). All 65
+array sites are transitions. `02` names alleles from the sequencing VCFs and
+falls back to the chemistry table's reference base, never to those columns.
 
 Neither NGSCheckMate nor somalier can do this comparison, even though both are
 in the image. Each matches on its own fixed panel, and NGSCheckMate's 20,920
@@ -86,7 +176,8 @@ RStudio Server will be available at `localhost:8787`, or at your EC2 IP if runni
 ├── params                   # Workflow input parameter yaml files
 ├── scripts                  # The three pipeline steps, plus:
 │   ├── data                 #   helpers that fetch inputs from S3
-│   └── lib                  #   shared readers, sourced not run
+│   └── lib                  #   shared readers, sourced not run, plus
+│                            #   make_probe_chemistry.R, run once per platform
 ├── tools                    # CWL CommandLineTool definitions
 ├── workflows                # CWL workflows/subworkflows
 ├── LICENSE
@@ -276,8 +367,8 @@ are, so that file is the only one to edit when inputs move.
 | Step | Does | Reads | Writes |
 | --- | --- | --- | --- |
 | `01-call-seq-vcf.sh` | `bcftools mpileup`/`call` over the SNP panel | a CRAM, the reference FASTA, `data/SNP_hg38_liftover_wChr_plus_methyl.bed` and `data/chr_list.txt` | `data/vcfs/<bioassay>.bcf.called.vcf` |
-| `02-methyl-snps-to-vcf.R` | calls genotypes from the `rs` probe betas, places them on GRCh38, orients them to the sequencing alleles | the `-methyl-snps` / `-methyl-snp-p-values` parquet pair + the sequencing VCFs | `outputs/<array>-methyl-snp-genotypes.hg38.vcf`, `outputs/array_rs_sites.bed` |
-| `03-compare-vcfs.R` | calls every array x sequencing pair, and optionally every array pair | both sets of VCFs | `outputs/identity_concordance.tsv`, `outputs/identity_best_match.tsv`, `outputs/identity_array_pairs.tsv` |
+| `02-methyl-snps-to-vcf.R` | calls genotypes from the `rs` probe betas, places them on GRCh38, orients them from the probe chemistry | the `-methyl-snps` / `-methyl-snp-p-values` parquet pair, `outputs/array_rs_probe_chemistry.tsv`, and the sequencing VCFs | `outputs/<array>-methyl-snp-genotypes.hg38.vcf`, `outputs/array_rs_sites.bed` |
+| `03-compare-vcfs.R` | calls every array x sequencing pair, and optionally every array pair | both sets of VCFs | `outputs/identity_all_matches.tsv`, `outputs/identity_array_pairs.tsv` |
 
 ### Running it
 
@@ -285,17 +376,30 @@ From the repo root, inside the container (it needs `bcftools`, `samtools`
 and R):
 
 ```
-scripts/00-run-identity-check.sh --no-assume-homref
+scripts/00-run-identity-check.sh
 ```
 
 Step `01` is slow, so a CRAM whose VCF already exists in `--vcf-dir` is
 skipped. Add a CRAM to `data/cram` and it is picked up on the next run.
 
+**Step `03` exits non-zero if any sequencing VCF yields no usable genotype at
+the panel sites**, and refuses to run at all if `bcftools` cannot read one.
+A sample that never reaches the comparison has not been identity-checked, and
+an absence in the table reads like "not submitted" rather than "never
+checked" — which is exactly how a swapped sample clears a QC gate. Such
+samples are still written out, with `n_sites = 0` and `call = no_overlap`;
+only the exit status says the run failed. Investigate the VCF (contigs, panel,
+ploidy, compression) and rerun, or pass `--allow-empty-seq-samples` once you
+know why it is empty.
+
 | Flag | Does |
 | --- | --- |
-| `--no-assume-homref` | Do not treat an uncovered site as hom-ref. **Use this** unless every sequencing sample is WGS; otherwise absent sites are filled with 0 and agreement is manufactured out of missing data |
+| `--assume-homref` | Treat an uncovered site as hom-ref. Off by default: absent sites would otherwise be filled with 0 and agreement manufactured out of missing data. Even when passed it is applied only to samples the manifest calls WGS, and only where the caller emitted no record at all — a `./.` or multi-allelic call is a refusal, not a reference call |
+| `--min-depth N` | Set aside a sequencing genotype whose `FORMAT/AD` totals fewer than N reads (default 6; 0 disables). Genotypes with no AD are kept and counted separately |
+| `--allow-empty-seq-samples` | Exit 0 even when a sequencing sample produced no usable genotype. Without it that is a failure — see below |
 | `--with-call` | Recall every CRAM even if a VCF exists. Needed when a VCF predates the current panel BED — a stale VCF is not detected automatically |
 | `--array-vs-array` | Also compare the methylation arrays against each other, which is how a duplicate or relabelled array sample shows up |
+| `--probe-chemistry FILE` | Where the probe chemistry table lives (default `outputs/array_rs_probe_chemistry.tsv`). `00` refuses to start without it |
 | `--cram FILE` | Call one CRAM instead of everything in `data/cram` |
 | `--jobs N` | Chromosomes called in parallel in step `01` (default 8) |
 
@@ -311,19 +415,36 @@ bash scripts/data/fetch_crams.sh
 
 # from here on, inside the container
 scripts/data/index_crams.sh
-scripts/00-run-identity-check.sh --no-assume-homref --array-vs-array
+scripts/00-run-identity-check.sh --array-vs-array
 ```
 
 ### Reading the output
 
-`identity_concordance.tsv` is the full table: every array x sequencing pair,
-with both bioassay ids, what each sample is (`Methylation EPICv2`, `WGS`,
-`WXS`, `RNA-Seq`), the shared site count, the two numbers and a call.
-`identity_array_pairs.tsv` is the same for array-vs-array.
-`identity_best_match.tsv` summarises the top hit per array sample, with the
-margin over the runner-up — a convenience view, not the whole answer, since a
-sample can legitimately match more than one sequencing sample (a tumour and
-its matched normal are the same donor).
+`identity_all_matches.tsv` is the whole array-vs-sequencing answer, in one
+file: every array sample against every sequencing sample found in
+`--vcf-dir` — WGS, WXS and RNA-Seq alike — including samples that produced no
+usable genotype, which appear with `n_sites = 0` rather than as missing rows.
+
+Each row carries both bioassay ids, what each sample is (`Methylation
+EPICv2`, `WGS`, `WXS`, `RNA-Seq`), the shared site count, `het_agree`,
+`n_sites_oriented`, `concordance`, and a call.
+
+Rows are grouped by array sample with the strongest hit first, and `rank`
+says where a pair sits within its group:
+
+* **`rank = 1`** is that array sample's best hit, and `margin` beside it is
+  its lead in `het_agree` over the runner-up — a thin margin is the
+  difference between a real call and a coin toss. Filtering on `rank == 1`
+  gives one row per array sample.
+* **the rows below it** are the pairs that lost, kept rather than discarded,
+  because a sample can legitimately match more than one sequencing sample: a
+  tumour and its matched normal are the same donor, and the second hit is a
+  finding, not a runner-up.
+
+The site floor is applied *before* ranking, so a one-site pair agreeing
+perfectly cannot take `rank = 1` from a genuine 60-site match.
+
+`identity_array_pairs.tsv` is the equivalent for array-vs-array.
 
 The call is made from the numbers alone, so it does not need donor ids:
 
@@ -333,6 +454,7 @@ The call is made from the numbers alone, so it does not need donor ids:
 | `TENTATIVE_MATCH` | Clears `--match_at` but rests on fewer than 40 sites, or scores below 0.85. Real enough to follow up, not to act on alone |
 | `MISMATCH` | `het_agree` below `--match_at` |
 | `insufficient_sites` | Fewer than `--min_sites` (30) shared sites; no call attempted |
+| `no_overlap` | No shared site at all, usually a sequencing sample with no usable genotype. Nothing has been established either way |
 
 Those defaults are calibrated against a known truth set rather than guessed:
 the test manifest contains four donors run on both EPICv1 and EPICv2 (GEO
@@ -342,6 +464,11 @@ sites, while the other 899 array pairs top out at **0.746** — a clean gap, so
 pair. Cross-array-type comparisons are limited to the probes both arrays
 carry, which is why they share fewer sites than an array-vs-WGS comparison
 (58–62 of 65).
+
+That calibration is array-vs-array, and the same thresholds are applied to
+array-vs-sequencing pairs, which carry a different error profile. They are
+options for that reason: treat a call sitting near a threshold as a question,
+not an answer.
 
 `data/SNP_hg38_liftover_wChr_plus_methyl.bed` is the NGSCheckMate GRCh38 panel
 (20,920 sites) with the 64 array `rs` sites it was missing appended, 20,984 in

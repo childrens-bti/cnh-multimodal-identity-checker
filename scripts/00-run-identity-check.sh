@@ -2,7 +2,8 @@
 # Methylation array vs sequencing sample identity check, end to end.
 #
 #   01  CRAM            -> sequencing VCF at the SNP panel      (bcftools)
-#   02  rs-probe betas  -> array VCF on GRCh38, oriented        (R)
+#   02  rs-probe betas  -> array VCF on GRCh38, oriented by the probe
+#                          chemistry in PROBE_CHEMISTRY                (R)
 #   03  the two VCFs    -> concordance and best match           (R)
 #
 # EVERY path the pipeline touches is declared in the block below and passed
@@ -34,9 +35,16 @@
 # below what their thresholds were calibrated on.
 #
 #   scripts/00-run-identity-check.sh [--cram FILE] [--cram-dir DIR]
-#       [--snp-dir DIR]
-#       [--prefix P] [--vcf-dir DIR] [--out-dir DIR] [--with-call]
-#       [--no-assume-homref] [--array-vs-array] [--jobs N]
+#       [--snp-dir DIR] [--prefix P] [--vcf-dir DIR] [--out-dir DIR]
+#       [--probe-chemistry TSV]
+#       [--with-call] [--assume-homref] [--array-vs-array] [--jobs N]
+#       [--min-depth N] [--allow-empty-seq-samples]
+#
+# Step 03 exits non-zero if any sequencing sample produced no usable genotype
+# at the panel sites. That is a failure, not a result: such a sample has not
+# been identity-checked, and no MISMATCH elsewhere in the table rules it out
+# as the true partner. Investigate the VCF, or pass
+# --allow-empty-seq-samples once you know why it is empty.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -52,6 +60,12 @@ VCF_DIR=data/vcfs
 # Methylation side
 SNP_DIR=data/methylation-snps
 PREFIX=test
+# What each rs probe's beta counts, derived once per platform by
+# scripts/lib/make_probe_chemistry.R. 02 orients on this. It is a property of
+# the array chemistry, not of any cohort, so it is NOT rebuilt per run --
+# only when the platform, manifest, build or beta definition changes.
+# Defaults to OUT_DIR below; --probe-chemistry overrides it.
+PROBE_CHEMISTRY=
 
 # Supplies the seq_assay column (experimental_strategy) only -- the
 # MATCH/MISMATCH call is made from the data. Set to "" to run without it.
@@ -61,7 +75,9 @@ SEQ_MANIFEST=data/vcf_sample_map.tsv
 OUT_DIR=outputs
 JOBS=8
 ARRAY_VS_ARRAY=FALSE
-ASSUME_HOMREF=TRUE
+ASSUME_HOMREF=FALSE
+MIN_DEPTH=6
+ALLOW_EMPTY_SEQ=FALSE
 WITH_CALL=0
 # =========================================================================
 
@@ -74,22 +90,26 @@ while [[ $# -gt 0 ]]; do
     --vcf-dir)          VCF_DIR="$2"; shift 2 ;;
     --out-dir)          OUT_DIR="$2"; shift 2 ;;
     --panel-bed)        PANEL_BED="$2"; shift 2 ;;
+    --probe-chemistry)  PROBE_CHEMISTRY="$2"; shift 2 ;;
     --ref)              REF="$2";     shift 2 ;;
     --chr-list)         CHR_LIST="$2"; shift 2 ;;
     --jobs)             JOBS="$2";    shift 2 ;;
     --with-call)        WITH_CALL=1;  shift ;;
+    --assume-homref)    ASSUME_HOMREF=TRUE;  shift ;;
     --no-assume-homref) ASSUME_HOMREF=FALSE; shift ;;
+    --min-depth)        MIN_DEPTH="$2"; shift 2 ;;
+    --allow-empty-seq-samples) ALLOW_EMPTY_SEQ=TRUE; shift ;;
     --array-vs-array)   ARRAY_VS_ARRAY=TRUE; shift ;;
-    -h|--help)          sed -n '2,40p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help)          sed -n '2,45p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
 # Derived output paths, so each step is told exactly where to write.
+PROBE_CHEMISTRY="${PROBE_CHEMISTRY:-${OUT_DIR}/array_rs_probe_chemistry.tsv}"
 SITES_BED="${OUT_DIR}/array_rs_sites.bed"
 TIDY_TSV="${OUT_DIR}/array_genotypes_hg38.tsv"
-CONCORDANCE_TSV="${OUT_DIR}/identity_concordance.tsv"
-BEST_MATCH_TSV="${OUT_DIR}/identity_best_match.tsv"
+ALL_MATCHES_TSV="${OUT_DIR}/identity_all_matches.tsv"
 ARRAY_PAIRS_TSV="${OUT_DIR}/identity_array_pairs.tsv"
 
 for t in bcftools samtools Rscript; do
@@ -98,6 +118,12 @@ for t in bcftools samtools Rscript; do
     exit 1; }
 done
 [[ -d "$SNP_DIR" ]] || { echo "no such --snp-dir: $SNP_DIR" >&2; exit 2; }
+[[ -s "$PROBE_CHEMISTRY" ]] || {
+  echo "no such --probe-chemistry: $PROBE_CHEMISTRY" >&2
+  echo "Generate it once with:" >&2
+  echo "  Rscript scripts/lib/make_probe_chemistry.R --sites $PANEL_BED \\" >&2
+  echo "      --ref $REF --out $PROBE_CHEMISTRY" >&2
+  exit 2; }
 mkdir -p "$OUT_DIR" "$VCF_DIR"
 
 shopt -s nullglob
@@ -136,6 +162,7 @@ Rscript scripts/02-methyl-snps-to-vcf.R \
   --snp_dir "$SNP_DIR" \
   --prefix "$PREFIX" \
   --sites "$PANEL_BED" \
+  --probe_chemistry "$PROBE_CHEMISTRY" \
   --seq_vcf_dir "$VCF_DIR" \
   --vcf_out_dir "$OUT_DIR" \
   --sites_out "$SITES_BED" \
@@ -146,9 +173,10 @@ Rscript scripts/03-compare-vcfs.R \
   --array_vcf_dir "$OUT_DIR" \
   --seq_vcf_dir "$VCF_DIR" \
   --sites "$SITES_BED" \
-  --concordance_out "$CONCORDANCE_TSV" \
-  --best_match_out "$BEST_MATCH_TSV" \
+  --all_matches_out "$ALL_MATCHES_TSV" \
   --assume_homref "$ASSUME_HOMREF" \
+  --min_depth "$MIN_DEPTH" \
+  --allow_empty_seq_samples "$ALLOW_EMPTY_SEQ" \
   --array_vs_array "$ARRAY_VS_ARRAY" \
   --array_pairs_out "$ARRAY_PAIRS_TSV" \
   --seq_manifest "$SEQ_MANIFEST"

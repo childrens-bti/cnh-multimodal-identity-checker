@@ -8,12 +8,28 @@ suppressPackageStartupMessages({
   library(tidyr)
 })
 
-# Dosage of the ALT allele, or NA for anything not a diploid biallelic call.
+# Dosage of the ALT allele.
+#   0/0, 0/1, 1/1                diploid biallelic      -> 0, 1, 2
+#   0, 1                         haploid (a chrX call   -> 0, 2
+#                                from a VCF called with
+#                                --ploidy)
+#   ./., ., 1/2, 2/2, anything   not callable against a -> NA
+#   else                         single ALT
+#
+# The haploid branch matters: 8 of the 65 panel sites are on chrX, the cohort
+# VCFs may have been called with a ploidy file, and the array reads a
+# hemizygote as a homozygote -- so 1 is the same evidence as 1/1 here. Without
+# this branch those sites go NA for exactly the male samples, silently.
+#
+# NA means "this record does not tell us the genotype", which is NOT the same
+# as "this sample has no record here"; 03 keeps the two apart.
 gt2dose <- function(g) {
   g <- gsub("|", "/", g, fixed = TRUE)
   ifelse(g == "0/0", 0L,
          ifelse(g %in% c("0/1", "1/0"), 1L,
-                ifelse(g == "1/1", 2L, NA_integer_)))
+                ifelse(g == "1/1", 2L,
+                       ifelse(g == "0", 0L,
+                              ifelse(g == "1", 2L, NA_integer_)))))
 }
 
 # A 4- or 6-column BED of SNP sites. Column 3 is the 1-based position, column
@@ -52,31 +68,51 @@ write_sites_bed <- function(sites, path) {
   path
 }
 
+# Every VCF in the directory, with no de-duplication: most samples are present
+# both plain and bgzipped, and which of the pair to believe is decided on
+# content in read_seq_genotypes, not here.
 vcf_paths <- function(vcf_dir) {
-  p <- c(Sys.glob(file.path(vcf_dir, "*.vcf.gz")),
-         Sys.glob(file.path(vcf_dir, "*.vcf")))
-  if (!length(p)) return(p)
-  # Most samples are present both plain and bgzipped. Take the newer of the
-  # pair rather than a fixed preference: recalling a sample against a wider
-  # panel writes a new .vcf beside a stale .vcf.gz, and silently reading the
-  # stale one would drop exactly the sites the recall was for.
-  base <- sub("\\.gz$", "", basename(p))
-  mtime <- file.mtime(p)
-  keep <- vapply(split(seq_along(p), base), function(i) i[which.max(mtime[i])],
-                 integer(1))
-  # Worth saying out loud only when the plain file won, since that is the
-  # recalled one and the .gz beside it is now stale.
-  recalled <- keep[!grepl("\\.gz$", p[keep]) &
-                     vapply(names(keep), function(b) sum(base == b) > 1L, logical(1))]
-  for (i in recalled) {
-    message("    note: using the newer plain ", basename(p[i]),
-            " over the .vcf.gz beside it")
-  }
-  unname(p[keep])
+  c(Sys.glob(file.path(vcf_dir, "*.vcf.gz")),
+    Sys.glob(file.path(vcf_dir, "*.vcf")))
+}
+
+# The sample name a VCF contributes to the comparison, without its suffixes.
+vcf_base <- function(path) sub("\\.vcf$", "", sub("\\.gz$", "", basename(path)))
+
+# bcftools, with its exit status and its complaint both kept. system2(stderr =
+# FALSE) throws away the one thing that distinguishes "this file has no
+# records at these sites" from "bcftools could not open this file at all",
+# and those two must never look alike here.
+bcftools_run <- function(args) {
+  err <- tempfile(fileext = ".err")
+  on.exit(unlink(err), add = TRUE)
+  txt <- suppressWarnings(system2("bcftools", args, stdout = TRUE, stderr = err))
+  status <- attr(txt, "status")
+  msg <- if (file.exists(err)) readLines(err, warn = FALSE) else character(0)
+  list(txt = as.character(txt),
+       status = if (is.null(status)) 0L else as.integer(status),
+       stderr = msg)
+}
+
+bcftools_failure <- function(path, r) {
+  detail <- utils::head(r$stderr[nzchar(trimws(r$stderr))], 2)
+  paste0("  ", basename(path), ": bcftools exited ", r$status,
+         if (length(detail)) paste0(" -- ", paste(detail, collapse = "; ")) else "")
 }
 
 # Genotypes from every sequencing VCF in a directory, restricted to the sites
-# in a BED. One row per record per sample.
+# in a BED, together with an inventory of every sample those VCFs declare.
+#
+# The inventory is the point. A sequencing sample that never reaches the
+# comparison is worse than one that compares badly: it leaves a blank where a
+# verdict should be, and a blank reads as "not submitted" rather than "never
+# checked". So this returns one row per declared sample whatever happens, with
+# n_records = 0 where the file held nothing at these sites, and refuses to
+# return at all if bcftools could not read a file.
+#
+# Returns list(genotypes, samples):
+#   genotypes  one row per record per sample, with dose and depth
+#   samples    file, sample, key, n_records -- every sample in every VCF
 #
 # -R needs an index; -T streams, which is fine at the size of these files.
 # AD rather than DP because `bcftools call -c` writes no FORMAT/DP.
@@ -89,37 +125,116 @@ read_seq_genotypes <- function(vcf_dir, sites_bed) {
     stop("no VCFs in ", vcf_dir, " -- run scripts/data/download_vcfs.sh")
   }
   # Escapes are left for bcftools to expand, not R.
-  fmt <- "[%CHROM\\t%POS\\t%REF\\t%ALT\\t%SAMPLE\\t%GT\\t%AD\\n]"
-  rows <- lapply(paths, function(v) {
-    sel <- if (grepl("\\.gz$", v) && file.exists(paste0(v, ".tbi"))) {
-      c("-R", sites_bed)
-    } else {
-      c("-T", sites_bed)
+  #
+  # AD is asked for only where the header declares it. bcftools treats an
+  # undeclared FORMAT tag in -f as a fatal error, not a blank, so a single
+  # %AD would fail every cohort VCF called before AD was emitted -- turning
+  # "this sample has no depth to filter on", which --min-depth is built to
+  # tolerate, into "this sample could not be read at all".
+  fmt_with_ad <- "[%CHROM\\t%POS\\t%REF\\t%ALT\\t%SAMPLE\\t%GT\\t%AD\\n]"
+  fmt_no_ad <- "[%CHROM\\t%POS\\t%REF\\t%ALT\\t%SAMPLE\\t%GT\\t.\\n]"
+  has_ad <- function(path) {
+    h <- bcftools_run(c("view", "-h", shQuote(path)))
+    h$status == 0L && any(grepl("^##FORMAT=<ID=AD[,>]", h$txt))
+  }
+  failed <- character(0)
+  n_no_ad <- 0L
+  read_one <- vector("list", length(paths))
+  for (i in seq_along(paths)) {
+    v <- paths[i]
+    indexed <- grepl("\\.gz$", v) &&
+      (file.exists(paste0(v, ".tbi")) || file.exists(paste0(v, ".csi")))
+    sel <- if (indexed) c("-R", sites_bed) else c("-T", sites_bed)
+    hdr <- bcftools_run(c("query", "-l", shQuote(v)))
+    if (hdr$status != 0L) {
+      failed <- c(failed, bcftools_failure(v, hdr))
+      next
     }
-    txt <- suppressWarnings(
-      system2("bcftools", c("query", sel, "-f", shQuote(fmt), shQuote(v)),
-              stdout = TRUE, stderr = FALSE))
-    if (!length(txt)) {
-      message("    ", basename(v), ": no records at these sites")
-      return(NULL)
+    samples <- trimws(hdr$txt)
+    samples <- samples[nzchar(samples)]
+    if (!length(samples)) {
+      failed <- c(failed, paste0("  ", basename(v), ": declares no sample columns"))
+      next
     }
-    f <- utils::read.delim(text = paste(txt, collapse = "\n"), header = FALSE,
-                           stringsAsFactors = FALSE, quote = "")
-    base <- sub("\\.vcf$", "", sub("\\.gz$", "", basename(v)))
-    message("    ", base, ": ", nrow(f), " records")
-    tibble(file = base, chrom = as.character(f[[1]]), pos = as.integer(f[[2]]),
-           ref = as.character(f[[3]]), alt = as.character(f[[4]]),
-           sample = as.character(f[[5]]), gt = as.character(f[[6]]),
-           ad = as.character(f[[7]]))
+    ad <- has_ad(v)
+    if (!ad) n_no_ad <- n_no_ad + 1L
+    q <- bcftools_run(c("query", sel, "-f",
+                        shQuote(if (ad) fmt_with_ad else fmt_no_ad), shQuote(v)))
+    if (q$status != 0L) {
+      failed <- c(failed, bcftools_failure(v, q))
+      next
+    }
+    txt <- q$txt[nzchar(q$txt)]
+    gt <- NULL
+    if (length(txt)) {
+      f <- utils::read.delim(text = paste(txt, collapse = "\n"), header = FALSE,
+                             stringsAsFactors = FALSE, quote = "")
+      gt <- tibble(file = vcf_base(v),
+                   chrom = as.character(f[[1]]), pos = as.integer(f[[2]]),
+                   ref = as.character(f[[3]]), alt = as.character(f[[4]]),
+                   sample = as.character(f[[5]]), gt = as.character(f[[6]]),
+                   ad = as.character(f[[7]]))
+    }
+    read_one[[i]] <- list(path = v, base = vcf_base(v), samples = samples,
+                          gt = gt, n = length(txt))
+  }
+  if (length(failed)) {
+    stop("bcftools could not read ", length(failed), " VCF(s) in ", vcf_dir, ":\n",
+         paste(failed, collapse = "\n"),
+         "\nFix or remove them and rerun. A sequencing sample that cannot be\n",
+         "read is a sample whose identity was never checked, which must not be\n",
+         "mistaken for a sample that did not match.")
+  }
+  read_one <- read_one[!vapply(read_one, is.null, logical(1))]
+  if (n_no_ad > 0L) {
+    message("    note: ", n_no_ad, " VCF(s) declare no FORMAT/AD -- their ",
+            "genotypes are kept with no depth, so --min_depth cannot screen them")
+  }
+
+  # Most samples are present both plain and bgzipped. Take the one carrying
+  # more of the panel rather than the newer one: recalling a sample against a
+  # wider panel writes a new .vcf beside a stale .vcf.gz, and mtime is not a
+  # reliable witness to that -- a git checkout rewrites mtimes in whatever
+  # order it likes. Record count is a property of the file itself.
+  bases <- vapply(read_one, function(e) e$base, character(1))
+  kept <- lapply(split(seq_along(read_one), bases), function(ix) {
+    if (length(ix) == 1L) return(read_one[[ix]])
+    n <- vapply(read_one[ix], function(e) e$n, integer(1))
+    best <- ix[order(-n, -as.numeric(file.mtime(vapply(read_one[ix], function(e) e$path,
+                                                       character(1)))))][1]
+    for (j in setdiff(ix, best)) {
+      message("    note: using ", basename(read_one[[best]]$path), " (",
+              read_one[[best]]$n, " records) over ", basename(read_one[[j]]$path),
+              " (", read_one[[j]]$n, ")")
+    }
+    read_one[[best]]
   })
-  out <- bind_rows(rows)
+
+  # A multi-sample VCF would otherwise collapse its samples onto one column.
+  samples_tbl <- bind_rows(lapply(kept, function(e) {
+    tibble(file = e$base, sample = e$samples,
+           key = if (length(e$samples) > 1L) paste(e$base, e$samples, sep = ":") else e$base,
+           n_records = e$n)
+  }))
+  for (e in kept) {
+    if (e$n == 0L) {
+      message("    !! ", e$base, ": no records at these sites -- reported with ",
+              "n_sites = 0, not dropped")
+    } else {
+      message("    ", e$base, ": ", e$n, " records")
+    }
+  }
+
+  out <- bind_rows(lapply(kept, function(e) e$gt))
   if (!nrow(out)) stop("no VCF records at any of the sites in ", sites_bed)
-  out %>%
+  out <- out %>%
+    left_join(select(samples_tbl, file, sample, key), by = c("file", "sample")) %>%
     mutate(dose = gt2dose(gt),
            depth = vapply(strsplit(ad, ",", fixed = TRUE), function(x) {
              n <- suppressWarnings(as.integer(x))
              if (all(is.na(n))) NA_integer_ else sum(n, na.rm = TRUE)
            }, integer(1)))
+  list(genotypes = out, samples = samples_tbl)
 }
 
 # Attach rsIDs to sequencing records by position, and drop records at
@@ -152,13 +267,38 @@ read_array_vcf <- function(path) {
     vapply(strsplit(x, ":", fixed = TRUE),
            function(p) if (length(p) >= i) p[i] else NA_character_, character(1))
   }
+  # INFO carries the orientation 02 decided on, and 03 cannot score a site
+  # correctly without it: at a site whose homozygote labelling is arbitrary,
+  # dosage agreement is a coin toss. Dropping INFO here is what made that
+  # invisible, so FLIP is read back out with the genotypes.
+  info_field <- function(x, key) {
+    r <- regexpr(paste0("(^|;)", key, "=[^;]*"), x)
+    out <- rep(NA_character_, length(x))
+    out[r > 0L] <- sub("^[^=]*=", "", regmatches(x, r))
+    out[!is.na(out) & out == "."] <- NA_character_
+    out
+  }
+  info <- if ("INFO" %in% names(tab)) tab$INFO else rep(NA_character_, nrow(tab))
+  flip_chr <- info_field(info, "FLIP")
+  if (all(is.na(flip_chr))) {
+    message("    !! ", basename(path), " carries no INFO/FLIP -- it predates ",
+            "orientation reporting.")
+    message("       Every site in it counts as unoriented, so concordance is ",
+            "withheld. Rerun 02 to fix.")
+  }
   array_type <- sub("-methyl-snp-genotypes\\.hg38\\.vcf$", "", basename(path))
+  tab$.flip <- ifelse(is.na(flip_chr), NA, flip_chr == "1")
+  tab$.nprobe <- suppressWarnings(as.integer(info_field(info, "NPROBE")))
   tab %>%
-    select(all_of(c("CHROM", "POS", "ID", "REF", "ALT", samples))) %>%
+    select(all_of(c("CHROM", "POS", "ID", "REF", "ALT", ".flip", ".nprobe", samples))) %>%
     pivot_longer(all_of(samples), names_to = "sample", values_to = "cell") %>%
     transmute(array_type = array_type,
               rsid = ID, chrom = CHROM, pos = as.integer(POS),
               ref = REF, alt = ALT, sample,
+              flip = .flip, n_probe = .nprobe,
+              # A site 02 could not orient keeps an arbitrary 0/0-vs-1/1
+              # labelling; het_agree survives that, exact dosage does not.
+              oriented = !is.na(.flip),
               gt = sub_field(cell, "GT"),
               beta = suppressWarnings(as.numeric(sub_field(cell, "BT"))),
               detp = suppressWarnings(as.numeric(sub_field(cell, "DETP")))) %>%
