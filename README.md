@@ -35,6 +35,9 @@ pairs in the test set, `concordance` equals `het_agree` exactly (0.967 and
 than a labelling error. A `concordance` well below `het_agree` now means a
 coordinate or panel problem at specific sites, not a failure of the method.
 
+How both numbers are arrived at, from genotype to score, is set out under
+*How a pair is scored* below.
+
 ### Orientation, and the bisulfite problem
 
 A beta does not say which allele it counts, and the two possible answers give
@@ -317,6 +320,78 @@ are, so that file is the only one to edit when inputs move.
 | `01-call-seq-vcf.sh` | `bcftools mpileup`/`call` over the SNP panel | a CRAM, the reference FASTA, `data/SNP_hg38_liftover_wChr_plus_methyl.bed` and `data/chr_list.txt` | `data/vcfs/<bioassay>.bcf.called.vcf` |
 | `02-methyl-snps-to-vcf.R` | calls genotypes from the `rs` probe betas, places them on GRCh38, orients them from the probe chemistry | the `-methyl-snps` / `-methyl-snp-p-values` parquet pair, `outputs/array_rs_probe_chemistry.tsv`, and the sequencing VCFs | `outputs/<array>-methyl-snp-genotypes.hg38.vcf`, `outputs/array_rs_sites.bed` |
 | `03-compare-vcfs.R` | calls every array x sequencing pair, and optionally every array pair | both sets of VCFs | `outputs/identity_all_matches.tsv`, `outputs/identity_array_pairs.tsv` |
+
+### How a pair is scored
+
+What `03-compare-vcfs.R` does between reading the two sets of VCFs and passing
+a verdict. Both sides arrive as GRCh38 VCFs, and nothing about them is assumed
+to agree.
+
+**1. Genotypes become ALT dosages.** `0/0` becomes 0, `0/1` becomes 1, `1/1`
+becomes 2, and anything that is not a call against a single ALT (`./.`, `1/2`)
+becomes `NA`. A haploid call reads as a homozygote — `0` becomes 0 and `1`
+becomes **2** — because 8 of the 65 panel sites are on chrX, the cohort VCFs
+may have been called with a ploidy file, and the array reads a hemizygote as a
+homozygote. Without that branch those sites would go missing for exactly the
+male samples, silently. `NA` here means *this record does not state a
+genotype*, which `03` keeps strictly apart from *this sample has no record at
+this site*; only the second is an absence `--assume-homref` may fill.
+
+**2. The site universe is the array panel**, not the subset the sequencing
+VCFs happened to cover: the sites the arrays called, intersected with
+`outputs/array_rs_sites.bed`. Intersecting with the sequencing side as well
+would make every number in the table depend on which other VCFs were sitting
+in the directory — remove one and a site could leave the universe, changing
+`n_sites` and `concordance` for pairs that had nothing to do with it.
+
+**3. Alleles are reconciled rather than assumed.** `02` names the array's
+`REF`/`ALT` from the sequencing cohort by majority vote, which leaves a
+minority of sequencing records disagreeing with it — and a dosage compared
+across a `REF`/`ALT` swap is inverted, not merely noisy. Each sequencing
+record is therefore checked against the array's two alleles at that site:
+
+| Sequencing record | Treated as |
+| --- | --- |
+| same `REF` and `ALT`, or a `REF`-only record with no real `ALT` (`bcftools call -c` writes `.`, `mpileup` writes `<*>`) | kept as it stands |
+| the same two alleles named the other way round | dosage inverted, `2 - dose` |
+| more than one real `ALT` | dosage dropped |
+| any other allele pair | dosage dropped |
+
+The record itself is kept in all four cases, even where its dosage is
+dropped: it is evidence that the caller looked at this site in this sample,
+which is what stops `--assume-homref` filling a site the caller actually
+emitted a refusal for. Both counts are printed at run time.
+
+**4. Thin genotypes are set aside.** A sequencing genotype whose `FORMAT/AD`
+totals fewer than `--min-depth` reads (default 6) is dropped to `NA`. A
+genotype called off one or two reads is not evidence of identity either way,
+and on a 65-site panel a handful of them is enough to move a verdict.
+Genotypes carrying no `AD` at all are kept and counted separately, since many
+cohort VCFs were called before `AD` was emitted and have no depth to judge.
+
+**5. Every array sample is compared against every sequencing sample.** No
+pair is filtered out anywhere: a pair with nothing in common comes back as
+`n_sites = 0`, which is a result and belongs in the table. For each pair, over
+the sites where both sides carry a dosage:
+
+| Column | Is |
+| --- | --- |
+| `n_sites` | how many sites both samples called |
+| `het_agree` | the fraction of those sites where the two sides agree on heterozygous vs homozygous |
+| `n_sites_oriented` | of those sites, how many `02` could orient |
+| `concordance` | the fraction of the **oriented** sites where the dosages are exactly equal; `NA` where a pair shares no oriented site |
+
+That is the whole of the arithmetic. The only difference between the two
+scores is what they compare and over how many sites: `het_agree` collapses
+each genotype to het-or-hom, which the array's homozygote labelling cannot
+change, and uses every shared site; `concordance` compares 0/1/2 as they
+stand, so it is restricted to the sites whose orientation was settled, where
+that comparison means something.
+
+Array-vs-array uses no orientation mask at all. Two array samples carry the
+same labelling at a site, arbitrary or not, so it cancels between them — which
+means `concordance` in `identity_array_pairs.tsv` is over every shared site,
+not over an oriented subset as it is in `identity_all_matches.tsv`.
 
 ### Running it
 
