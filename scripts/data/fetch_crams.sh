@@ -22,6 +22,14 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PREFIX="s3://bti-private-us-east-1-prd-fonseca-lab/rare-brain-tumor-program/harmonized"
+
+# A few bioassays live outside the rare-brain-tumor-program prefix. Keyed by
+# bioassay, these replace PREFIX for that sample only.
+declare -A PREFIX_OVERRIDE=(
+  # RR90 normal/germline: provided as bucket-root harmonized/, not under
+  # rare-brain-tumor-program/.
+  [BA_JE14QK92]="s3://bti-private-us-east-1-prd-fonseca-lab/harmonized"
+)
 PROFILE="${AWS_PROFILE_OVERRIDE:-cnh-sso}"
 DEST="${REPO}/data/cram"
 DRY_RUN=0
@@ -56,9 +64,19 @@ if [[ ${#SAMPLES[@]} -eq 0 ]]; then
     BA_01CEJ746   # RR90   Tumor   WXS       RR91 per the manifest
     BA_T9FZKZQ1   # RR90   Tumor   RNA-Seq
 
-    BA_JE14QK92   # RR90   Normal  WGS       no CRAM in S3; reported, skipped
+    BA_JE14QK92   # RR90   Normal  WGS       under the bucket-root harmonized/ prefix
   )
 fi
+
+# GNU coreutils, not the BSD versions macOS ships: `stat -c` and
+# `df --block-size` are both used below, and on macOS they fail with a usage
+# error part way through -- after the listing, and in the download loop after
+# the first file is already on disk. Checked here so the script says what is
+# wrong instead.
+stat -c %s "${BASH_SOURCE[0]}" >/dev/null 2>&1 || {
+  echo "this needs GNU coreutils (stat -c, df --block-size)." >&2
+  echo "Run it on a Linux host such as the EC2 instance, not on macOS." >&2
+  exit 1; }
 
 command -v aws >/dev/null || { echo "aws cli not found" >&2; exit 1; }
 aws sts get-caller-identity --profile "$PROFILE" >/dev/null 2>&1 || {
@@ -68,11 +86,12 @@ aws sts get-caller-identity --profile "$PROFILE" >/dev/null 2>&1 || {
 
 # ---- resolve ------------------------------------------------------------
 echo "==> resolving ${#SAMPLES[@]} bioassay(s)"
-plan=""        # bioassay<TAB>cram<TAB>size<TAB>crai_or_dash<TAB>crai_size
+plan=""        # bioassay<TAB>cram<TAB>size<TAB>crai_or_dash<TAB>crai_size<TAB>s3_prefix
 total=0
 missing=()
 for ba in "${SAMPLES[@]}"; do
-  listing="$(aws s3 ls "${PREFIX}/${ba}" --profile "$PROFILE" || true)"
+  src="${PREFIX_OVERRIDE[$ba]:-$PREFIX}"
+  listing="$(aws s3 ls "${src}/${ba}" --profile "$PROFILE" || true)"
   # Newest .cram object for this bioassay: sort on the date and time columns.
   cram_line="$(awk '$NF ~ /\.cram$/' <<<"$listing" | sort -k1,1 -k2,2 | tail -1)"
   if [[ -z "$cram_line" ]]; then
@@ -89,7 +108,7 @@ for ba in "${SAMPLES[@]}"; do
     crai_name="-"
     crai_size=0
   fi
-  plan+="${ba}	${cram_name}	${cram_size}	${crai_name}	${crai_size}"$'\n'
+  plan+="${ba}	${cram_name}	${cram_size}	${crai_name}	${crai_size}	${src}"$'\n'
   total=$(( total + cram_size + crai_size ))
 done
 
@@ -127,14 +146,14 @@ fi
 
 # ---- download -----------------------------------------------------------
 mkdir -p "$DEST"
-while IFS=$'\t' read -r ba cram size crai crai_size; do
+while IFS=$'\t' read -r ba cram size crai crai_size src; do
   [[ -n "$ba" ]] || continue
   out="${DEST}/${cram}"
   if [[ -s "$out" && "$(stat -c %s "$out")" == "$size" ]]; then
     echo "==> skip ${cram} (already complete)"
   else
     echo "==> downloading ${cram}"
-    aws s3 cp "${PREFIX}/${cram}" "$out" --profile "$PROFILE" --only-show-errors
+    aws s3 cp "${src}/${cram}" "$out" --profile "$PROFILE" --only-show-errors
     local_size="$(stat -c %s "$out")"
     [[ "$local_size" == "$size" ]] || {
       echo "size mismatch for ${cram}: local ${local_size}, S3 ${size}" >&2; exit 1; }
@@ -144,7 +163,7 @@ while IFS=$'\t' read -r ba cram size crai crai_size; do
     echo "    index present"
   elif [[ "$crai" != "-" ]]; then
     echo "    fetching ${crai}"
-    aws s3 cp "${PREFIX}/${crai}" "${out}.crai" --profile "$PROFILE" --only-show-errors
+    aws s3 cp "${src}/${crai}" "${out}.crai" --profile "$PROFILE" --only-show-errors
   else
     echo "    no .crai in S3; index it later"
   fi

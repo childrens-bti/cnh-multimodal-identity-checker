@@ -39,12 +39,14 @@
 #       [--probe-chemistry TSV]
 #       [--with-call] [--assume-homref] [--array-vs-array] [--jobs N]
 #       [--min-depth N] [--allow-empty-seq-samples]
+#       [--allow-empty-array-samples]
 #
-# Step 03 exits non-zero if any sequencing sample produced no usable genotype
-# at the panel sites. That is a failure, not a result: such a sample has not
-# been identity-checked, and no MISMATCH elsewhere in the table rules it out
-# as the true partner. Investigate the VCF, or pass
-# --allow-empty-seq-samples once you know why it is empty.
+# Step 03 exits non-zero if any sample, sequencing or array, produced no
+# usable genotype at the panel sites. That is a failure, not a result: such a
+# sample has not been identity-checked, and no MISMATCH elsewhere in the table
+# rules it out as the true partner. Investigate the VCF or the probe betas, or
+# pass --allow-empty-seq-samples / --allow-empty-array-samples once you know
+# why it is empty.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -78,6 +80,7 @@ ARRAY_VS_ARRAY=FALSE
 ASSUME_HOMREF=FALSE
 MIN_DEPTH=6
 ALLOW_EMPTY_SEQ=FALSE
+ALLOW_EMPTY_ARR=FALSE
 WITH_CALL=0
 # =========================================================================
 
@@ -99,6 +102,7 @@ while [[ $# -gt 0 ]]; do
     --no-assume-homref) ASSUME_HOMREF=FALSE; shift ;;
     --min-depth)        MIN_DEPTH="$2"; shift 2 ;;
     --allow-empty-seq-samples) ALLOW_EMPTY_SEQ=TRUE; shift ;;
+    --allow-empty-array-samples) ALLOW_EMPTY_ARR=TRUE; shift ;;
     --array-vs-array)   ARRAY_VS_ARRAY=TRUE; shift ;;
     -h|--help)          sed -n '2,45p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -110,6 +114,7 @@ PROBE_CHEMISTRY="${PROBE_CHEMISTRY:-${OUT_DIR}/array_rs_probe_chemistry.tsv}"
 SITES_BED="${OUT_DIR}/array_rs_sites.bed"
 TIDY_TSV="${OUT_DIR}/array_genotypes_hg38.tsv"
 ALL_MATCHES_TSV="${OUT_DIR}/identity_all_matches.tsv"
+OPP_HOM_TSV="${OUT_DIR}/identity_opposite_hom_sites.tsv"
 ARRAY_PAIRS_TSV="${OUT_DIR}/identity_array_pairs.tsv"
 
 for t in bcftools samtools Rscript; do
@@ -174,9 +179,11 @@ Rscript scripts/03-compare-vcfs.R \
   --seq_vcf_dir "$VCF_DIR" \
   --sites "$SITES_BED" \
   --all_matches_out "$ALL_MATCHES_TSV" \
+  --opposite_hom_out "$OPP_HOM_TSV" \
   --assume_homref "$ASSUME_HOMREF" \
   --min_depth "$MIN_DEPTH" \
   --allow_empty_seq_samples "$ALLOW_EMPTY_SEQ" \
+  --allow_empty_array_samples "$ALLOW_EMPTY_ARR" \
   --array_vs_array "$ARRAY_VS_ARRAY" \
   --array_pairs_out "$ARRAY_PAIRS_TSV" \
   --seq_manifest "$SEQ_MANIFEST"

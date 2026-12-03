@@ -79,6 +79,16 @@ vcf_paths <- function(vcf_dir) {
 # The sample name a VCF contributes to the comparison, without its suffixes.
 vcf_base <- function(path) sub("\\.vcf$", "", sub("\\.gz$", "", basename(path)))
 
+# The bioassay a VCF belongs to, or NA where the name does not carry one. The
+# same id arrives under several names -- BA_X.bcf.called.vcf from 01 beside the
+# CAVATICA BA_X.vcf.gz -- and 03 keys its output on the id, not the file name,
+# so two files for one id would become two rows for one sample. [A-Za-z0-9]
+# rather than [^_] so the suffixes are not swallowed into the id.
+vcf_bioassay <- function(base) {
+  ifelse(grepl("^BA_[A-Za-z0-9]+", base),
+         sub("^(BA_[A-Za-z0-9]+).*$", "\\1", base), NA_character_)
+}
+
 # bcftools, with its exit status and its complaint both kept. system2(stderr =
 # FALSE) throws away the one thing that distinguishes "this file has no
 # records at these sites" from "bcftools could not open this file at all",
@@ -98,6 +108,55 @@ bcftools_failure <- function(path, r) {
   detail <- utils::head(r$stderr[nzchar(trimws(r$stderr))], 2)
   paste0("  ", basename(path), ": bcftools exited ", r$status,
          if (length(detail)) paste0(" -- ", paste(detail, collapse = "; ")) else "")
+}
+
+# One entry per bioassay, where the file names alone cannot tell that two
+# files are the same sample.
+#
+# The .vcf/.gz pass in read_seq_genotypes only catches files whose names match
+# apart from .gz. A bioassay can also arrive under two genuinely different
+# names -- the VCF 01 writes (BA_X_<date>.bcf.called.vcf) beside the CAVATICA
+# NGSCheckMate VCF for the same sample, whose date differs -- and 03 keys its
+# rows on the bioassay id, not the file name. Scored separately they become
+# two columns for one sample: two rows per array sample in the output, and
+# where both clear the site floor the sample ties with itself and `margin`
+# collapses to 0 on a correct call.
+#
+# The rule is the same as the .gz pass, most panel records, tie-broken on
+# mtime, and it is always logged: a resequenced sample called against the same
+# panel is exactly the case record count cannot settle, and there the newer
+# file is the one meant. A multi-sample file is never folded away -- the other
+# samples in it would go with it -- so those are reported and left alone.
+#
+# Takes and returns the read_seq_genotypes entry list: path, base, samples,
+# gt, n.
+dedupe_by_bioassay <- function(kept) {
+  if (length(kept) < 2L) return(kept)
+  ba <- vapply(kept, function(e) vcf_bioassay(e$base), character(1))
+  multi <- vapply(kept, function(e) length(e$samples) > 1L, logical(1))
+  groups <- split(seq_along(kept), ba)           # NA ids drop out here
+  groups <- groups[vapply(groups, length, integer(1)) > 1L]
+  drop <- integer(0)
+  for (id in names(groups)) {
+    ix <- groups[[id]]
+    paths <- vapply(kept[ix], function(e) e$path, character(1))
+    n <- vapply(kept[ix], function(e) e$n, integer(1))
+    message("    !! ", id, ": ", length(ix), " VCFs map to this bioassay -- ",
+            paste0(basename(paths), " (", n, " records)", collapse = ", "))
+    if (any(multi[ix])) {
+      message("       one or more declare several samples, so all are kept; ",
+              "this bioassay will appear more than once in the output. Remove ",
+              "the stale file to score it once.")
+      next
+    }
+    best <- ix[order(-n, -as.numeric(file.mtime(paths)))][1]
+    message("       scoring ", id, " from ", basename(kept[[best]]$path), " (",
+            kept[[best]]$n, " records); ignoring ",
+            paste(basename(vapply(kept[setdiff(ix, best)], function(e) e$path,
+                                  character(1))), collapse = ", "))
+    drop <- c(drop, setdiff(ix, best))
+  }
+  if (length(drop)) kept[-drop] else kept
 }
 
 # Genotypes from every sequencing VCF in a directory, restricted to the sites
@@ -122,7 +181,9 @@ read_seq_genotypes <- function(vcf_dir, sites_bed) {
   }
   paths <- vcf_paths(vcf_dir)
   if (!length(paths)) {
-    stop("no VCFs in ", vcf_dir, " -- run scripts/data/download_vcfs.sh")
+    stop("no VCFs in ", vcf_dir, " -- call the CRAMs first with ",
+         "scripts/00-run-identity-check.sh (which runs 01-call-seq-vcf.sh ",
+         "per CRAM), or point --seq_vcf_dir at a directory that holds them")
   }
   # Escapes are left for bcftools to expand, not R.
   #
@@ -209,6 +270,8 @@ read_seq_genotypes <- function(vcf_dir, sites_bed) {
     }
     read_one[[best]]
   })
+
+  kept <- dedupe_by_bioassay(kept)
 
   # A multi-sample VCF would otherwise collapse its samples onto one column.
   samples_tbl <- bind_rows(lapply(kept, function(e) {

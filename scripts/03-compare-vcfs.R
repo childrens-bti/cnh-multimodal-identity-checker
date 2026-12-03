@@ -13,7 +13,9 @@
 #                     verdict is made on and the one the best match is ranked
 #                     by -- the two must be the same metric or the table can
 #                     report one sample and judge another.
-#   n_sites_oriented  of those sites, how many 02 could orient
+#   n_sites_oriented  of those sites, how many 02 could orient. Equal to
+#                     n_sites in practice: 02 writes an unoriented site as
+#                     ./., so no such site ever reaches this count.
 #   concordance       exact dosage agreement over the oriented sites only.
 #                     Corroboration, not a decision metric: at a site whose
 #                     orientation 02 could not settle, which homozygote is
@@ -75,6 +77,11 @@ option_list <- list(
   make_option("--array_vs_array", type = "logical", default = FALSE,
               help = "Also compare the methylation arrays against each other,
               to find duplicate or relabelled array samples. Default FALSE"),
+  make_option("--opposite_hom_out", type = "character", default = NULL,
+              help = "Per-site detail of the opposite-homozygote calls behind
+              n_opposite_hom, for pairs called MATCH or TENTATIVE_MATCH.
+              Defaults to identity_opposite_hom_sites.tsv beside
+              --all_matches_out"),
   make_option("--array_pairs_out", type = "character", default = NULL,
               help = "TSV for the array-vs-array comparison; required with
               --array_vs_array"),
@@ -94,7 +101,10 @@ option_list <- list(
               help = "Exit 0 even when a sequencing sample yielded no usable
               genotype. The run still reports those samples as n_sites = 0;
               this only decides whether that is treated as a failure.
-              Default FALSE")
+              Default FALSE"),
+  make_option("--allow_empty_array_samples", type = "logical", default = FALSE,
+              help = "The same, for an array sample whose genotypes were all
+              masked. Default FALSE")
 )
 opt <- parse_args(OptionParser(option_list = option_list))
 
@@ -104,7 +114,12 @@ missing <- required[vapply(required, function(k) is.null(opt[[k]]), logical(1))]
 if (length(missing)) {
   stop("missing required option(s): --", paste(missing, collapse = ", --"))
 }
-for (d in unique(dirname(c(opt$all_matches_out, opt$array_pairs_out)))) {
+if (is.null(opt$opposite_hom_out)) {
+  opt$opposite_hom_out <- file.path(dirname(opt$all_matches_out),
+                                    "identity_opposite_hom_sites.tsv")
+}
+for (d in unique(dirname(c(opt$all_matches_out, opt$array_pairs_out,
+                           opt$opposite_hom_out)))) {
   dir.create(d, showWarnings = FALSE, recursive = TRUE)
 }
 
@@ -124,6 +139,16 @@ if (nrow(clash)) {
        "\n  Remove the stale VCF(s); otherwise one sample's genotypes are",
        " overwritten by the other's.")
 }
+# Every array sample the VCFs declare, taken BEFORE the dose filter below.
+# An array sample whose genotypes are all masked -- failed detection p-values,
+# betas in the undecided band at every site -- has no rows left after that
+# filter, and taking the sample list from the filtered table would drop it
+# from the comparison entirely. It would not appear as a bad match; it would
+# not appear at all, and a sample missing from the table reads as "not
+# submitted" rather than "never checked". The sequencing side has carried this
+# guarantee since it was written; this is the same guarantee on the array
+# side.
+arr_declared <- arr %>% distinct(sample, array_type)
 arr <- arr %>% filter(!is.na(dose))
 if (!nrow(arr)) stop("no called array genotypes in ", opt$array_vcf_dir)
 
@@ -211,7 +236,7 @@ if (opt$min_depth > 0L) {
 }
 
 # ---- 1c. matrices ------------------------------------------------------
-arr_cols <- sort(unique(arr$sample))
+arr_cols <- sort(unique(arr_declared$sample))
 # Every sample every readable VCF declares, not only those with records: a
 # sample with nothing at these sites gets a column of NA, which becomes an
 # honest n_sites = 0 row rather than no row at all.
@@ -221,9 +246,11 @@ A <- matrix(NA_integer_, length(shared), length(arr_cols),
 keep_a <- arr$rsid %in% shared
 A[cbind(match(arr$rsid[keep_a], shared),
         match(arr$sample[keep_a], arr_cols))] <- arr$dose[keep_a]
-# Which of the array's sites 02 could orient, per array sample. Sites it could
-# not are scored on het_agree only -- their homozygote labels are arbitrary,
-# so exact dosage agreement there is a coin toss.
+# Which of the array's sites 02 could orient, per array sample. The mask
+# restricts concordance and not het_agree, since an unoriented site's
+# homozygote labels are arbitrary and exact dosage agreement there is a coin
+# toss. In practice it never fires: 02 writes an unoriented site as ./., so
+# the site carries no dosage and drops out of both scores before this point.
 A_oriented <- matrix(FALSE, length(shared), length(arr_cols),
                      dimnames = list(shared, arr_cols))
 A_oriented[cbind(match(arr$rsid[keep_a], shared),
@@ -243,18 +270,31 @@ V_record[cbind(match(seq$rsid[keep_v], shared),
 
 n_unoriented <- sum(!apply(A_oriented, 1, any))
 if (n_unoriented) {
-  cat(sprintf("==> %d of %d sites could not be oriented by 02; they count toward het_agree and n_sites, not concordance\n",
+  cat(sprintf("==> %d of %d sites carry no oriented genotype from 02; 02 writes those ./., so they count toward neither score\n",
               n_unoriented, length(shared)))
 }
 
 # ---- 2. what each column is -------------------------------------------
 # Both tables are keyed by bioassay id and assay, not by file name, so a row
 # says what it is without needing the manifests open beside it.
-seq_col_bioassay <- function(x) sub("^(BA_[^_]+).*$", "\\1", sub(":.*$", "", x))
+# [A-Z0-9] rather than [^_]: a bioassay id is letters and digits, and the VCFs
+# 01 writes are named BA_XXXXXXXX.bcf.called.vcf, so [^_] would swallow the
+# .bcf.called suffix and no row would ever join to the manifest.
+seq_col_bioassay <- function(x) sub("^(BA_[A-Za-z0-9]+).*$", "\\1", sub(":.*$", "", x))
+
+# The bioassay id is not a unique key on the sequencing side. read_seq_genotypes
+# keys a multi-sample VCF as file:sample, and seq_col_bioassay strips that
+# suffix, so every sample in one joint-called VCF would report the same
+# seq_bioassay and the winning row would not say which sample won. The sample
+# name and the file it came from are carried through to the output so a row
+# always names exactly one thing.
+seq_sample_name <- setNames(seq_samples$sample, seq_samples$key)
+seq_source_file <- setNames(seq_samples$file, seq_samples$key)
 
 # The array side: platform comes from which per-array VCF the sample was in.
 array_platform <- setNames(
-  sub("^IlluminaHumanMethylation", "", arr$array_type[match(colnames(A), arr$sample)]),
+  sub("^IlluminaHumanMethylation", "",
+      arr_declared$array_type[match(colnames(A), arr_declared$sample)]),
   colnames(A))
 array_assay <- setNames(paste("Methylation", array_platform),
                         names(array_platform))
@@ -271,11 +311,36 @@ if (nzchar(opt$seq_manifest) && file.exists(opt$seq_manifest)) {
                 length(unlisted), basename(opt$seq_manifest),
                 paste(utils::head(unlisted, 5), collapse = ", ")))
   }
+  # A manifest that matches nothing is a bug, not a cohort with unknown
+  # assays: it means the bioassay ids were parsed out of the column names
+  # wrongly, or the wrong manifest was passed. Either way every downstream
+  # decision that reads seq_assay -- not least which samples are WGS --
+  # silently defaults to "unknown", so this stops instead.
+  if (all(is.na(seq_assay))) {
+    stop("none of the ", length(seq_assay), " sequencing sample(s) matched a ",
+         "Bioassay_ID in ", basename(opt$seq_manifest), ".\n",
+         "  Parsed ids: ", paste(utils::head(unique(seq_col_bioassay(colnames(V))), 5),
+                                 collapse = ", "), "\n",
+         "  Manifest ids: ", paste(utils::head(unique(sm0$Bioassay_ID), 5),
+                                   collapse = ", "), "\n",
+         "  Pass the right manifest, or none at all, rather than scoring with ",
+         "every assay unknown.")
+  }
 }
 
 # ---- 2b. coverage, and what may be filled ------------------------------
 # Coverage before any hom-ref filling -- this is how you tell a sample that
 # genuinely matched at reference from one that was never covered.
+arr_observed <- colSums(!is.na(A))
+empty_arr <- names(arr_observed)[arr_observed == 0L]
+if (length(empty_arr)) {
+  cat(sprintf("!!! %d array sample(s) yielded no usable genotype at these sites:\n    %s\n",
+              length(empty_arr), paste(empty_arr, collapse = ", ")))
+  cat("    They are reported below with n_sites = 0 and call = no_overlap,\n")
+  cat("    against every sequencing sample. Nothing about their identity has\n")
+  cat("    been established either way.\n")
+}
+
 observed <- colSums(!is.na(V))
 cat("==> sites observed per sequencing sample (of", length(shared), "):\n")
 print(sort(observed))
@@ -336,7 +401,7 @@ message("==> 3/3  comparing")
 # every shared site counts.
 pairwise <- function(X, Y, x_oriented = NULL) {
   out <- expand.grid(x = colnames(X), y = colnames(Y), stringsAsFactors = FALSE)
-  out$n_sites <- out$n_sites_oriented <- NA_integer_
+  out$n_sites <- out$n_sites_oriented <- out$n_opposite_hom <- NA_integer_
   out$concordance <- out$het_agree <- NA_real_
   for (k in seq_len(nrow(out))) {
     a <- X[, out$x[k]]; b <- Y[, out$y[k]]
@@ -349,6 +414,16 @@ pairwise <- function(X, Y, x_oriented = NULL) {
     }
     if (sum(ok_or)) {
       out$concordance[k] <- mean(a[ok_or] == b[ok_or])
+      # Dosage 0 against dosage 2: the two samples share no allele at all.
+      # For one person that cannot happen -- barring LOH, a CNV or a
+      # genotyping error -- which makes it the strongest single piece of
+      # evidence against identity, and het_agree is blind to it by
+      # construction: collapsing to het-vs-hom scores 0 against 2 as
+      # agreement. It is reported, not judged on. A wrong FLIP at a site
+      # inverts every array sample there and manufactures exactly this
+      # signal, so a MATCH carrying a few of these is as likely to be an
+      # orientation bug as a bad call, and both are worth seeing.
+      out$n_opposite_hom[k] <- sum(abs(a[ok_or] - b[ok_or]) == 2L)
     }
   }
   # Ranked on the metric the call is made on. Ranking on one and judging on
@@ -388,6 +463,39 @@ call_pair <- function(het_agree, n_sites) {
   out
 }
 
+# The sites behind n_opposite_hom, for the pairs where the count carries
+# information. A MISMATCH is full of opposite homozygotes and says nothing by
+# having them; the rows worth reading are the ones inside a MATCH, where the
+# same donor appears to share no allele at a site. That is LOH, a bad probe,
+# or a FLIP derived the wrong way round -- and the last of those is a bug in
+# the panel, not in the sample, so it needs the rsid and the platform, not
+# just a count. The array beta is carried too: a call sitting just past
+# --het_min or --het_max is a different story from one at 0.02.
+opposite_hom_sites <- function(pairs, X, Y, x_oriented, comparison) {
+  if (!nrow(pairs)) return(NULL)
+  bind_rows(lapply(seq_len(nrow(pairs)), function(k) {
+    xn <- pairs$x[k]; yn <- pairs$y[k]
+    a <- X[, xn]; b <- Y[, yn]
+    ok <- !is.na(a) & !is.na(b)
+    if (!is.null(x_oriented)) ok <- ok & x_oriented[, xn]
+    i <- which(ok & abs(a - b) == 2L)
+    if (!length(i)) return(NULL)
+    tibble(comparison = comparison, x_sample = xn, y_sample = yn,
+           pair_call = pairs$call[k], rsid = rownames(X)[i],
+           dose_x = a[i], dose_y = b[i])
+  }))
+}
+
+# Site and probe context for those rows, from the array side: 03 does not read
+# the chemistry table, so rsid plus array_type is what lets a row be looked up
+# in outputs/array_rs_probe_chemistry.tsv, where the Type I/II design and the
+# derived polarity live.
+arr_site_ctx <- arr %>%
+  select(sample, rsid, array_type, chrom, pos, ref, alt, flip, n_probe,
+         beta, detp)
+
+opp_collected <- list()
+
 res <- pairwise(A, V, A_oriented)
 names(res)[names(res) == "x"] <- "array"
 names(res)[names(res) == "y"] <- "vcf"
@@ -395,11 +503,15 @@ res <- data.frame(
   array_bioassay = res$array,
   array_assay    = unname(array_assay[res$array]),
   seq_bioassay   = seq_col_bioassay(res$vcf),
+  seq_sample     = unname(seq_sample_name[res$vcf]),
+  seq_vcf        = unname(seq_source_file[res$vcf]),
   seq_assay      = unname(seq_assay[res$vcf]),
   n_sites        = res$n_sites,
   het_agree      = round(res$het_agree, 4),
   n_sites_oriented = res$n_sites_oriented,
   concordance    = round(res$concordance, 4),
+  n_opposite_hom = res$n_opposite_hom,
+  .vcf_key       = res$vcf,
   stringsAsFactors = FALSE)
 
 # ---- 4. match or mismatch ----------------------------------------------
@@ -420,6 +532,13 @@ res <- data.frame(
 # matched normal are the same donor -- and a second match is a finding, not a
 # runner-up to be discarded.
 res$call <- call_pair(res$het_agree, res$n_sites)
+
+hit <- res$call %in% c("MATCH", "TENTATIVE_MATCH") &
+  !is.na(res$n_opposite_hom) & res$n_opposite_hom > 0L
+opp_collected$seq <- opposite_hom_sites(
+  data.frame(x = res$array_bioassay[hit], y = res$.vcf_key[hit],
+             call = res$call[hit], stringsAsFactors = FALSE),
+  A, V, A_oriented, "array_vs_seq")
 
 # ---- 5. one table, ranked within each array sample ---------------------
 # One file rather than three. A per-pair table and a best-hit summary are the
@@ -452,8 +571,9 @@ res <- do.call(rbind, lapply(split(res, res$array_bioassay), function(d) {
 }))
 res <- res[order(res$array_bioassay, res$rank), ]
 rownames(res) <- NULL
-res <- res[, c("array_bioassay", "array_assay", "seq_bioassay", "seq_assay",
-               "n_sites", "het_agree", "n_sites_oriented", "concordance",
+res <- res[, c("array_bioassay", "array_assay", "seq_bioassay", "seq_sample",
+               "seq_vcf", "seq_assay", "n_sites", "het_agree",
+               "n_sites_oriented", "concordance", "n_opposite_hom",
                "rank", "margin", "call")]
 write.table(res, opt$all_matches_out,
             sep = "\t", quote = FALSE, row.names = FALSE)
@@ -501,8 +621,20 @@ if (isTRUE(opt$array_vs_array)) {
       n_sites          = ap$n_sites,
       het_agree        = round(ap$het_agree, 4),
       concordance      = round(ap$concordance, 4),
+      n_opposite_hom   = ap$n_opposite_hom,
       stringsAsFactors = FALSE)
     ap$call <- call_pair(ap$het_agree, ap$n_sites)
+
+    aa_hit <- ap$call %in% c("MATCH", "TENTATIVE_MATCH") &
+      !is.na(ap$n_opposite_hom) & ap$n_opposite_hom > 0L
+    # No orientation mask here, as in the scoring: two array samples carry the
+    # same labelling at a site, so it cancels between them. That is what makes
+    # these pairs the sharper test of a site -- a same-donor array pair showing
+    # opposite homozygotes cannot be blamed on the sequencing side at all.
+    opp_collected$arr <- opposite_hom_sites(
+      data.frame(x = ap$array_bioassay_1[aa_hit], y = ap$array_bioassay_2[aa_hit],
+                 call = ap$call[aa_hit], stringsAsFactors = FALSE),
+      A, A, NULL, "array_vs_array")
     ap <- ap[order(-ap$het_agree, -ap$n_sites), ]
     rownames(ap) <- NULL
     write.table(ap, opt$array_pairs_out,
@@ -516,6 +648,42 @@ if (isTRUE(opt$array_vs_array)) {
       print(head(hits, 10), row.names = FALSE, digits = 3)
     }
   }
+}
+
+# ---- 5b. the opposite-homozygote sites ---------------------------------
+# Written whether or not there are any: an empty file is the statement that
+# every MATCH in this run shares at least one allele at every oriented site,
+# and that is worth being able to see rather than infer from a missing file.
+opp <- bind_rows(opp_collected)
+if (is.null(opp) || !nrow(opp)) {
+  opp <- tibble(comparison = character(), x_sample = character(),
+                y_sample = character(), pair_call = character(),
+                rsid = character(), dose_x = integer(), dose_y = integer())
+}
+opp <- opp %>%
+  left_join(arr_site_ctx, by = c("x_sample" = "sample", "rsid" = "rsid")) %>%
+  left_join(select(arr_site_ctx, sample, rsid, beta_y = beta, detp_y = detp),
+            by = c("y_sample" = "sample", "rsid" = "rsid")) %>%
+  select(comparison, x_sample, y_sample, pair_call, rsid, chrom, pos, ref, alt,
+         array_type, flip, n_probe, dose_x, dose_y,
+         beta_x = beta, detp_x = detp, beta_y, detp_y) %>%
+  arrange(comparison, x_sample, y_sample, chrom, pos)
+write.table(opp, opt$opposite_hom_out, sep = "\t", quote = FALSE,
+            row.names = FALSE, na = "NA")
+if (nrow(opp)) {
+  cat(sprintf("\n==> %d opposite-homozygote site(s) inside %d matched pair(s) -> %s\n",
+              nrow(opp), nrow(distinct(opp, comparison, x_sample, y_sample)),
+              opt$opposite_hom_out))
+  cat("    A matched pair sharing NO allele at a site is LOH, a bad probe, or\n")
+  cat("    a FLIP derived the wrong way round. Group by rsid and array_type:\n")
+  cat("    a site recurring across unrelated matched pairs is the panel's\n")
+  cat("    fault, not the samples'.\n")
+  print(as.data.frame(utils::head(
+    count(opp, array_type, rsid, name = "n_pairs") %>% arrange(desc(n_pairs)), 10)),
+    row.names = FALSE)
+} else {
+  cat(sprintf("\n==> no opposite-homozygote sites in any matched pair -> %s (header only)\n",
+              opt$opposite_hom_out))
 }
 
 cat("\n==> best match per array sample (rank 1 of each group)\n")
@@ -532,6 +700,14 @@ cat("het_agree, orientation is the suspect, not identity.\n")
 # A sequencing sample with no usable genotype has not been checked, and a
 # pipeline that exits 0 says it has. Everything above is written first, so the
 # table and the summary are on disk to look at; only the status says no.
+if (length(empty_arr) && !isTRUE(opt$allow_empty_array_samples)) {
+  cat(sprintf("\n!!! %d of %d array sample(s) produced no usable genotype at these sites:\n    %s\n",
+              length(empty_arr), ncol(A), paste(empty_arr, collapse = ", ")))
+  cat("    Their identity is unchecked, not disproved. Check the probe\n")
+  cat("    betas and detection p-values behind them and rerun, or pass\n")
+  cat("    --allow_empty_array_samples TRUE once you know why they are empty.\n")
+  quit(status = 1L, save = "no")
+}
 if (length(empty_seq) && !isTRUE(opt$allow_empty_seq_samples)) {
   cat(sprintf("\n!!! %d of %d sequencing sample(s) produced no usable genotype at these sites:\n    %s\n",
               length(empty_seq), ncol(V), paste(empty_seq, collapse = ", ")))

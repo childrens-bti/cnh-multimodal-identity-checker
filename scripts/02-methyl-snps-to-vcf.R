@@ -40,8 +40,12 @@
 # reported. See --min_flip_seq and --flip_margin.
 #
 # A site whose chemistry and whose sequencing REF/ALT name different alleles
-# is left unoriented (INFO/FLIP=.) rather than forced; 03 scores those on
-# het_agree only.
+# is left unoriented (INFO/FLIP=.) rather than forced. There is no oriented
+# dosage to write at such a site, so it is written ./. -- which means 03 reads
+# no genotype there and the site counts toward neither score, not just toward
+# het_agree. 03 keeps an orientation mask for the other case, but nothing
+# reaches it unoriented while this script writes ./.; making those sites count
+# toward het_agree is a change here, not there.
 #
 #   Rscript scripts/02-methyl-snps-to-vcf.R [options]   (inside the container)
 suppressPackageStartupMessages({
@@ -356,8 +360,8 @@ if (nrow(mismatched)) {
   message("    !! ", nrow(mismatched), " site(s) where the sequencing REF/ALT ",
           "and the probe's alleles differ:")
   print(as.data.frame(utils::head(mismatched, 10)))
-  message("       Left unoriented (INFO/FLIP=.), so 03 scores them on ",
-          "het_agree only. Usually a")
+  message("       Left unoriented (INFO/FLIP=.) and written ./., so 03 ",
+          "scores them on neither metric. Usually a")
   message("       wrong coordinate, a multi-allelic site, or a chemistry ",
           "table built against another build.")
 }

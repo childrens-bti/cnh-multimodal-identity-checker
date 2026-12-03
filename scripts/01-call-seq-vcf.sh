@@ -74,6 +74,41 @@ echo "    out:     ${OUT}"
 
 mkdir -p "$PARTS" "$(dirname "$OUT")"
 
+# ---- 0. discard parts built from different inputs ------------------------
+# pileup_one skips a part that already exists, which is what makes a killed
+# run resumable -- but a part is only valid for the inputs that produced it.
+# Parts left behind by a run against an older BED (or an older CRAM) would
+# otherwise be concatenated into what looks like a fresh call, and the result
+# would carry whichever sites that older panel happened to hold. --with-call
+# does not help: it forces the call, not the pileup.
+#
+# So the parts are stamped with what they were built from, and anything that
+# does not match the current inputs is cleared. The CRAM is stamped by size
+# and mtime rather than checksummed -- these are tens of gigabytes.
+stamp="bed=$(md5sum "$BED" | cut -d' ' -f1)"
+stamp+=" chrs=$(md5sum "$CHR_LIST" | cut -d' ' -f1)"
+stamp+=" ref=${REF}"
+stamp+=" cram=${CRAM}:$(stat -c '%s:%Y' "$CRAM")"
+stamp_file="${PARTS}/.inputs"
+
+shopt -s nullglob
+stale=("${PARTS}"/*.pileup.vcf "${PARTS}"/*.pileup.vcf.tmp "${PARTS}"/*.merged.vcf)
+shopt -u nullglob
+if [[ ${#stale[@]} -gt 0 ]] &&
+   { [[ ! -f "$stamp_file" ]] || [[ "$(cat "$stamp_file")" != "$stamp" ]]; }; then
+  if [[ $DRY_RUN -eq 1 ]]; then
+    echo "    would clear ${#stale[@]} stale file(s) in ${PARTS}"
+    echo "    (built from a different bed, chr list, reference or cram)"
+  else
+    echo "==> clearing ${#stale[@]} stale file(s) in ${PARTS}"
+    echo "    (built from a different bed, chr list, reference or cram)"
+    rm -f "${stale[@]}" "${PARTS}/pileup_list.txt"
+  fi
+elif [[ ${#stale[@]} -gt 0 ]]; then
+  echo "    reusing $(printf '%s\n' "${stale[@]}" | grep -c '\.pileup\.vcf$') part(s) from an earlier run on these inputs"
+fi
+[[ $DRY_RUN -eq 1 ]] || printf '%s\n' "$stamp" > "$stamp_file"
+
 # ---- 1. per-chromosome pileup -------------------------------------------
 # -r jumps to the chromosome using the .crai, -T restricts to the panel.
 pileup_one() {
@@ -97,7 +132,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
   echo "  bcftools mpileup --output ${PARTS}/${sample}.${chr}.pileup.vcf \\"
   echo "    --fasta-ref ${REF} -r ${chr} -T ${BED} ${CRAM}"
   echo "then concatenate the parts in chr_list order and:"
-  echo "  bcftools call -c <merged> > ${OUT}"
+  echo "  bcftools call -c <merged> > ${OUT}.tmp && mv ${OUT}.tmp ${OUT}"
   exit 0
 fi
 
@@ -120,7 +155,12 @@ bcftools concat --file-list "$list" -Ov -o "$merged"
 
 # ---- 3. call -------------------------------------------------------------
 echo "==> calling"
-bcftools call -c "$merged" > "$OUT"
+# Written aside and moved into place, the same way pileup_one handles its
+# parts. A redirect writes $OUT the moment the call starts, so a run that dies
+# partway leaves a non-empty, truncated VCF -- and 00 skips a CRAM whose VCF is
+# non-empty, so that truncated file would be silently reused from then on.
+bcftools call -c "$merged" > "${OUT}.tmp"
+mv "${OUT}.tmp" "$OUT"
 
 echo
 echo "wrote ${OUT}"
