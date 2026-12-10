@@ -3,7 +3,7 @@
 #
 # This is not a pipeline step, and unlike the rest of scripts/lib it is run
 # rather than sourced. It is run once per array platform and its output,
-# outputs/array_rs_probe_chemistry.tsv, is read by 02-methyl-snps-to-vcf.R.
+# panel/array_rs_probe_chemistry.tsv, is read by 02-methyl-snps-to-vcf.R.
 # Nothing here depends on a cohort, a sample or a CRAM: every column is a
 # property of the probe design and the chemistry, so the same table serves
 # any 450k/EPICv1/EPICv2 dataset, and it only needs regenerating when the
@@ -65,9 +65,9 @@
 # site that is not a transition is reported rather than mis-oriented.
 #
 #   Rscript scripts/lib/make_probe_chemistry.R \
-#     --sites data/SNP_hg38_liftover_wChr_plus_methyl.bed \
+#     --sites panel/array_rs_sites.bed \
 #     --ref data/Homo_sapiens_assembly38.fasta \
-#     --out outputs/array_rs_probe_chemistry.tsv
+#     --out panel/array_rs_probe_chemistry.tsv
 #
 # Needs samtools and the minfi manifest packages, so run it in the container.
 suppressPackageStartupMessages({
@@ -128,11 +128,52 @@ probes <- bind_rows(lapply(names(array_names), function(a) {
   s1 <- as.data.frame(minfi::getProbeInfo(m, type = "SnpI"))
   s2 <- as.data.frame(minfi::getProbeInfo(m, type = "SnpII"))
   message("    ", a, ": ", nrow(s1), " Type I + ", nrow(s2), " Type II")
+  # Captured before the EPICv1 swap below, so the column reports the manifest
+  # as shipped rather than as corrected.
+  ab3 <- if (nrow(s1)) paste0(last_base(s1$ProbeSeqA), "/",
+                              last_base(s1$ProbeSeqB)) else character(0)
+  # EPICv1 Type I rs probes come out of getSnpBeta on the opposite polarity
+  # to the AddressB-is-M rule the derivation below applies, so A and B are
+  # swapped back here before anything is read off them.
+  #
+  # This is measured, not derived. Against matched WGS: 450k is right on all
+  # 25 of its Type I probes (5 donors) and EPICv2 on all 24 (3 donors), while
+  # EPICv1 was wrong on all 21 (16 donors) -- every Type I probe, no Type II
+  # probe, and the same 21 sites in every donor. Two independent checks agree:
+  # for a donor arrayed on both platforms the raw betas sum to ~1.0 at these
+  # probes (0.87-1.16 across the EPICv1/EPICv2 pairs), which is what an
+  # inverted beta looks like; and correcting it makes concordance meet
+  # het_agree on EPICv1, as it already does on the other two platforms.
+  #
+  # The mechanism is NOT the manifest's A/B column order -- EPICv1 is T/C at
+  # all 21 and EPICv2 is T/C at 20 of 24, the same orientation with opposite
+  # outcomes -- so it cannot be derived from the sequences and is keyed to the
+  # platform until someone establishes why getSnpBeta behaves this way here.
+  # If that cause is found, delete this and fix the rule instead.
+  if (a == "EPICv1" && nrow(s1)) {
+    swap <- s1$ProbeSeqA
+    s1$ProbeSeqA <- s1$ProbeSeqB
+    s1$ProbeSeqB <- swap
+    message("      EPICv1: AddressA/B swapped for ", nrow(s1),
+            " Type I rs probes (WGS-verified; see comment)")
+  }
+  # ab_3prime records the manifest's own A/B 3' bases, BEFORE any swap above,
+  # because that is what differs between platforms and it is not recoverable
+  # from the derived columns once the swap is applied.
+  #
+  # It stands in for EPICv2's Manifest_probe_match annotation, which flags
+  # probes whose sequence differs from 450k/EPICv1 but does not cover the rs
+  # identity probes: minfi's annotation holds cg/ch/nv probes only, and these
+  # live solely in the manifest's SnpI/SnpII tables. Computing it here answers
+  # the same question, for all three platforms rather than EPICv2 alone, and
+  # from the sequences this script actually reads.
   bind_rows(
     if (nrow(s1)) tibble(array_type = a, probe_id = s1$Name, design = "I",
-                         seq_a = s1$ProbeSeqA, seq_b = s1$ProbeSeqB),
+                         seq_a = s1$ProbeSeqA, seq_b = s1$ProbeSeqB,
+                         ab_3prime = ab3),
     if (nrow(s2)) tibble(array_type = a, probe_id = s2$Name, design = "II",
-                         seq_a = s2$ProbeSeqA, seq_b = NA_character_))
+                         seq_a = s2$ProbeSeqA, seq_b = NA_character_,
+                         ab_3prime = NA_character_))
 }))
 if (!nrow(probes)) stop("no manifest packages available")
 # EPICv2 measures some sites with several probes, suffixed _BC21 and the like.
@@ -307,12 +348,38 @@ if (nrow(dis)) {
           "collapsing, so this is handled, but it is worth knowing")
 }
 
+# How far each row's polarity has actually been tested against sequencing,
+# rather than only derived. Every platform's Type I probes have now been
+# checked against matched WGS; Type II probes carry no allele-specific
+# sequence, so their polarity follows from the colour channel alone and there
+# was never a per-probe choice to get wrong.
+#   wgs_verified  agreed with matched WGS in every donor checked
+#   wgs_corrected agreed only after the EPICv1 AddressA/B swap above
+#   derived       no sequencing check needed (Type II)
+n_donors <- c(`450k` = 5L, EPICv1 = 16L, EPICv2 = 3L)
+# Whether this probe's manifest A/B orientation is the one 450k uses at the
+# same site. FALSE is not a fault -- EPICv2 is FALSE at 20 of its 24 Type I
+# probes and is correct throughout -- it is the flag for "this platform's
+# probe differs here", which is what the EPICv2 Manifest_probe_match
+# annotation would have told us had it covered rs probes.
+ab_450k <- chem %>% filter(array_type == "450k", design == "I") %>%
+  select(rsid, ab_450k = ab_3prime) %>% distinct(rsid, .keep_all = TRUE)
 out <- chem %>%
+  left_join(ab_450k, by = "rsid") %>%
+  mutate(ab_matches_450k = ifelse(design == "II" | is.na(ab_450k), NA,
+                                  ab_3prime == ab_450k),
+         verified = case_when(
+    design == "II"                      ~ "derived",
+    array_type == "EPICv1"              ~ "wgs_corrected",
+    TRUE                                ~ "wgs_verified"),
+    n_donors_checked = ifelse(design == "II", NA_integer_,
+                              unname(n_donors[array_type]))) %>%
   transmute(array_type, probe_id, rsid, chrom, pos, design,
             template_strand, ref_allele, alt_allele,
             high_beta_allele, low_beta_allele,
             template_alleles = paste0(pmin(tmpl_a, tmpl_b), "/", pmax(tmpl_a, tmpl_b)),
-            confounded, align_score, align_margin) %>%
+            confounded, verified, n_donors_checked, ab_3prime,
+            ab_matches_450k, align_score, align_margin) %>%
   arrange(array_type, match(sub("^chr", "", chrom),
                             c(as.character(1:22), "X", "Y", "M")), pos, probe_id)
 
@@ -343,6 +410,19 @@ header <- c(
   "# confounded        TRUE where the extension reaction sees C/T, which bisulfite",
   "#                   treatment makes ungenotypable. FALSE for every probe on",
   "#                   450k, EPICv1 and EPICv2.",
+  "# verified          how far the polarity was tested, not merely derived:",
+  "#                   wgs_verified  matched WGS agreed in every donor checked",
+  "#                   wgs_corrected agreed only after the EPICv1 AddressA/B swap",
+  "#                   derived       Type II; polarity is the colour channel, so",
+  "#                                 there is no per-probe choice to get wrong",
+  "# n_donors_checked  donors with matched WGS behind that verdict.",
+  "# ab_3prime         the manifest's own ProbeSeqA/ProbeSeqB 3' bases, AS SHIPPED,",
+  "#                   before the EPICv1 correction. Type I only.",
+  "# ab_matches_450k   whether that orientation is the one 450k uses at the same",
+  "#                   site. FALSE is not a fault -- EPICv2 is FALSE at 20 of its",
+  "#                   24 Type I probes and is correct throughout -- it flags that",
+  "#                   this platform's probe differs there. Stands in for EPICv2's",
+  "#                   Manifest_probe_match, which does not cover rs probes.",
   "# template_strand   the strand the probe anneals to, and so the strand the",
   "#                   single-base extension reads."
 )

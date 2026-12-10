@@ -1,11 +1,1 @@
-comparison	x_sample	y_sample	pair_call	rsid	chrom	pos	ref	alt	array_type	flip	n_probe	dose_x	dose_y	beta_x	detp_x	beta_y	detp_y
-array_vs_array	BA_4PBFZYXB	BA_YT0VN0J2	MATCH	rs213028	chr1	21325684	C	T	IlluminaHumanMethylationEPICv2	TRUE	1	2	0	0.2229	1.55e-13	0.8482	5.21e-48
-array_vs_array	BA_4PBFZYXB	BA_YT0VN0J2	MATCH	rs951295	chr15	45707625	A	G	IlluminaHumanMethylationEPICv2	TRUE	1	2	0	0.1104	0	0.0592	0
-array_vs_array	BA_4PBFZYXB	BA_YT0VN0J2	MATCH	rs1520670	chr3	99254082	A	G	IlluminaHumanMethylationEPICv2	FALSE	1	0	2	0.2193	5.13e-29	0.8234	5.16e-67
-array_vs_array	BA_4PBFZYXB	BA_YT0VN0J2	MATCH	rs5926356	chrX	28229214	A	G	IlluminaHumanMethylationEPICv2	FALSE	1	0	2	0.2425	1.27e-40	0.9173	3.57e-273
-array_vs_array	BA_8SZDQ23R	BA_T6HDQNK1	MATCH	rs213028	chr1	21325684	C	T	IlluminaHumanMethylationEPICv2	TRUE	1	0	2	0.7645	5.08e-18	0.2373	1.09e-08
-array_vs_array	BA_8SZDQ23R	BA_T6HDQNK1	MATCH	rs951295	chr15	45707625	A	G	IlluminaHumanMethylationEPICv2	TRUE	1	2	0	0.1303	3.31e-116	0.1622	9.85e-49
-array_vs_array	BA_8SZDQ23R	BA_T6HDQNK1	MATCH	rs6471533	chr8	95458072	G	A	IlluminaHumanMethylationEPICv2	TRUE	1	0	2	0.7885	2.65e-159	0.124	2.64e-55
-array_vs_array	BA_G91VJA1V	BA_RW4KG4V6	TENTATIVE_MATCH	rs6471533	chr8	95458072	G	A	IlluminaHumanMethylationEPICv2	TRUE	1	0	2	0.7569	4.32e-308	0.1103	4.44e-203
-array_vs_array	BA_GB3VSTF1	BA_PFHJ2DBJ	MATCH	rs10796216	chr10	14649890	A	G	IlluminaHumanMethylationEPICv2	FALSE	1	2	0	0.7734	1.05e-22	0.1986	4.11e-50
-array_vs_array	BA_GB3VSTF1	BA_PFHJ2DBJ	MATCH	rs6471533	chr8	95458072	G	A	IlluminaHumanMethylationEPICv2	TRUE	1	0	2	0.8506	1.19e-258	0.1814	2.88e-99
+comparison	x_sample	y_sample	pair_call	rsid	chrom	pos	ref	alt	array_type_x	flip_x	array_type_y	flip_y	n_probe	dose_x	dose_y	beta_x	detp_x	beta_y	detp_y

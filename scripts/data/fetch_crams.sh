@@ -8,11 +8,12 @@
 # label a file carries is not used to decide whether to fetch it. Any already
 # complete on disk are skipped, so re-running is cheap.
 #
-# NOT every sample has a .crai in S3, and some have two CRAM objects (an
-# earlier one with no index and a later one). This resolves the newest CRAM
-# per bioassay and takes the .crai where there is one. It does NOT build the
-# missing ones -- step 01 needs them, but indexing can be done later, in the
-# container:
+# NOT every sample has a .crai in S3, and a bioassay can have several CRAM
+# objects, sometimes spread across prefixes -- an earlier alignment in one and
+# a re-alignment in another. Every prefix in PREFIXES is searched for every
+# bioassay, the newest object wins, and the .crai is taken from beside it. It
+# does NOT build the missing ones -- step 01 needs them, but indexing can be
+# done later, in the container:
 #   for c in data/cram/*.cram; do [ -s "$c.crai" ] || samtools index -@ 8 "$c"; done
 #
 # Usage:
@@ -21,14 +22,18 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PREFIX="s3://bti-private-us-east-1-prd-fonseca-lab/rare-brain-tumor-program/harmonized"
 
-# A few bioassays live outside the rare-brain-tumor-program prefix. Keyed by
-# bioassay, these replace PREFIX for that sample only.
-declare -A PREFIX_OVERRIDE=(
-  # RR90 normal/germline: provided as bucket-root harmonized/, not under
-  # rare-brain-tumor-program/.
-  [BA_JE14QK92]="s3://bti-private-us-east-1-prd-fonseca-lab/harmonized"
+# Harmonized CRAMs are split across more than one prefix, and the same
+# bioassay can appear under several of them -- an earlier alignment in one, a
+# re-alignment in another. Every prefix is searched for every bioassay and the
+# newest object wins, so nothing here is keyed to a particular sample.
+#
+# Taking the newest matters beyond tidiness: a superseded alignment can carry
+# an @RG SM tag naming a different donor, and bcftools mpileup copies SM into
+# the VCF, which would report one donor's genotypes under another's name.
+PREFIXES=(
+  "s3://bti-private-us-east-1-prd-fonseca-lab/rare-brain-tumor-program/harmonized"
+  "s3://bti-private-us-east-1-prd-fonseca-lab/harmonized"
 )
 PROFILE="${AWS_PROFILE_OVERRIDE:-cnh-sso}"
 DEST="${REPO}/data/cram"
@@ -64,7 +69,7 @@ if [[ ${#SAMPLES[@]} -eq 0 ]]; then
     BA_01CEJ746   # RR90   Tumor   WXS       RR91 per the manifest
     BA_T9FZKZQ1   # RR90   Tumor   RNA-Seq
 
-    BA_JE14QK92   # RR90   Normal  WGS       under the bucket-root harmonized/ prefix
+    BA_JE14QK92   # RR90   Normal  WGS
   )
 fi
 
@@ -90,17 +95,30 @@ plan=""        # bioassay<TAB>cram<TAB>size<TAB>crai_or_dash<TAB>crai_size<TAB>s
 total=0
 missing=()
 for ba in "${SAMPLES[@]}"; do
-  src="${PREFIX_OVERRIDE[$ba]:-$PREFIX}"
-  listing="$(aws s3 ls "${src}/${ba}" --profile "$PROFILE" || true)"
-  # Newest .cram object for this bioassay: sort on the date and time columns.
-  cram_line="$(awk '$NF ~ /\.cram$/' <<<"$listing" | sort -k1,1 -k2,2 | tail -1)"
+  # Pool every prefix, then take the newest .cram across all of them. "Newest"
+  # is the _YYYYMMDD stamp in the object name where there is one, because that
+  # is when the sample was aligned; S3 LastModified only says when the object
+  # was written to this bucket, which a copy or a restore resets. Objects with
+  # no stamp fall back to LastModified and so sort below any that have one.
+  cands=""
+  for src in "${PREFIXES[@]}"; do
+    # A prefix that holds nothing for this bioassay makes `aws s3 ls` exit 1,
+    # which is a normal result here, not a failure -- hence the `|| true`.
+    cands+="$( { aws s3 ls "${src}/${ba}" --profile "$PROFILE" 2>/dev/null || true; } |
+      awk -v src="$src" '$NF ~ /\.cram$/ {
+        d = 0
+        if (match($NF, /_(19|20)[0-9]{6}([^0-9]|$)/)) d = substr($NF, RSTART+1, 8) + 0
+        printf "%d\t%s %s\t%s\t%s\t%s\n", d, $1, $2, $3, $NF, src
+      }')"$'\n'
+  done
+  cram_line="$(grep -v '^[[:space:]]*$' <<<"$cands" | sort -k1,1n -k2,2 | tail -1)"
   if [[ -z "$cram_line" ]]; then
     missing+=("$ba")
     continue
   fi
-  cram_name="$(awk '{print $NF}' <<<"$cram_line")"
-  cram_size="$(awk '{print $3}' <<<"$cram_line")"
-  crai_line="$(awk -v n="${cram_name}.crai" '$NF == n' <<<"$listing")"
+  IFS=$'\t' read -r _ _ cram_size cram_name src <<<"$cram_line"
+  crai_line="$( { aws s3 ls "${src}/${cram_name}.crai" --profile "$PROFILE" 2>/dev/null || true; } |
+    awk -v n="${cram_name}.crai" '$NF == n')"
   if [[ -n "$crai_line" ]]; then
     crai_name="${cram_name}.crai"
     crai_size="$(awk '{print $3}' <<<"$crai_line")"

@@ -482,12 +482,20 @@ for (at in sort(unique(oriented_out$array_type))) {
     pivot_wider(names_from = sample, values_from = cell) %>%
     arrange(chrom_rank(chrom), pos)
 
+  # The prefix is in the filename so that two cohorts can be written into one
+  # --vcf_out_dir and compared in a single 03 run. Without it the second run
+  # silently overwrites the first, since the array type alone names the file.
   vcf_file <- file.path(opt$vcf_out_dir,
-                        paste0(array_names[[at]], "-methyl-snp-genotypes.hg38.vcf"))
+                        paste0(opt$prefix, "-", array_names[[at]],
+                               "-methyl-snp-genotypes.hg38.vcf"))
   header <- c(
     "##fileformat=VCFv4.2",
     "##reference=GRCh38",
     "##source=02-methyl-snps-to-vcf.R",
+    # Declared rather than left to be parsed back off the filename, which
+    # stopped being safe once the filename carried a cohort prefix too.
+    paste0("##array_type=", array_names[[at]]),
+    paste0("##prefix=", opt$prefix),
     paste0("##NOTE=Coordinates from ", basename(opt$sites),
            "; genotypes oriented to REF/ALT from the probe chemistry in ",
            basename(opt$probe_chemistry), "."),

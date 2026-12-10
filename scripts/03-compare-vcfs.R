@@ -21,8 +21,10 @@
 #                     orientation 02 could not settle, which homozygote is
 #                     which is arbitrary, so exact agreement there is a coin
 #                     toss. NA when a pair has no oriented site in common.
-# The MATCH/MISMATCH call comes from het_agree against --match_at, so it is
-# decided by the data and does not need donor ids to be supplied.
+# The MATCH/MISMATCH call requires BOTH: het_agree at or above --match_at and
+# concordance at or above --concordance_at. Ranking stays on het_agree alone,
+# since it is the one invariant to the array's homozygote labelling. The call
+# is decided by the data and does not need donor ids to be supplied.
 #
 # ONE table of array-vs-sequencing calls comes out, --all_matches_out: every
 # array sample against every sequencing sample, grouped per array sample with
@@ -62,6 +64,11 @@ option_list <- list(
   # het_agree 0.863-0.943 over 35-51 shared sites, while all 899 other array
   # pairs top out at 0.746 -- so 0.8 sits in a clean gap, and a floor above 35
   # would throw away a true pair.
+  make_option("--concordance_at", type = "double", default = 0.8,
+              help = "concordance at or above this is required for a MATCH,
+              alongside --match_at on het_agree. het_agree cannot see an
+              exclusion (dosage 0 against dosage 2 reads as agreement); this
+              can. Default 0.8"),
   make_option("--match_at", type = "double", default = 0.8,
               help = "het_agree at or above this is MATCH, below it MISMATCH.
               Default 0.8"),
@@ -85,14 +92,9 @@ option_list <- list(
   make_option("--array_pairs_out", type = "character", default = NULL,
               help = "TSV for the array-vs-array comparison; required with
               --array_vs_array"),
-  make_option("--assume_homref", type = "logical", default = FALSE,
-              help = "Treat a site with no sequencing record as hom-ref.
-              Defensible only when every sequencing sample is WGS, NOT for
-              WXS/RNA-Seq, where absence usually means no coverage. Default
-              FALSE"),
   make_option("--seq_manifest", type = "character", default = "",
               help = "Optional: supplies experimental_strategy as seq_assay,
-              which is also what --assume_homref is gated on"),
+              reported but not used to make the call"),
   make_option("--min_depth", type = "integer", default = 6,
               help = "Set aside a sequencing genotype whose FORMAT/AD totals
               fewer reads than this. Genotypes with no AD at all are kept and
@@ -208,8 +210,6 @@ seq <- seq %>%
       TRUE                                                   ~ "mismatch"),
     # A swap is recoverable -- the same two alleles, named the other way
     # round. Anything else is a different site, and its dosage is dropped.
-    # The record itself is kept either way: it is evidence that this sample
-    # was looked at here, which matters when --assume_homref fills the gaps.
     dose = ifelse(allele_state == "swapped", 2L - dose, dose),
     dose = ifelse(allele_state %in% c("match", "swapped"), dose, NA_integer_))
 n_swapped <- sum(seq$allele_state == "swapped")
@@ -260,13 +260,6 @@ V <- matrix(NA_integer_, length(shared), length(seq_cols),
 keep_v <- seq$rsid %in% shared
 V[cbind(match(seq$rsid[keep_v], shared),
         match(seq$key[keep_v], seq_cols))] <- seq$dose[keep_v]
-# Where a record exists at all, callable or not. "./.", a triallelic call and
-# a site the caller never emitted are three different statements, and only the
-# last one is an absence that --assume_homref may fill.
-V_record <- matrix(FALSE, length(shared), length(seq_cols),
-                   dimnames = list(shared, seq_cols))
-V_record[cbind(match(seq$rsid[keep_v], shared),
-               match(seq$key[keep_v], seq_cols))] <- TRUE
 
 n_unoriented <- sum(!apply(A_oriented, 1, any))
 if (n_unoriented) {
@@ -352,34 +345,14 @@ if (length(empty_seq)) {
   cat("    Nothing about their identity has been established either way.\n")
 }
 
-if (isTRUE(opt$assume_homref)) {
-  # Filling is only defensible where absence really does mean "reference":
-  # WGS, and only for a sample that was read at all. On WXS or RNA-Seq a gap
-  # is almost always no coverage, and filling it manufactures agreement at
-  # every site the sample never saw -- which is most of them.
-  is_wgs <- !is.na(seq_assay) &
-    grepl("^(wgs|whole[ _-]?genome)", seq_assay, ignore.case = TRUE)
-  fillable <- is_wgs & observed > 0L
-  skipped <- colnames(V)[!fillable]
-  if (any(fillable)) {
-    cols <- colnames(V)[fillable]
-    gap <- is.na(V[, cols, drop = FALSE]) & !V_record[, cols, drop = FALSE]
-    V[, cols][gap] <- 0L
-    cat(sprintf("==> filled unobserved sites as hom-ref for %d WGS sample(s): %s\n",
-                length(cols), paste(cols, collapse = ", ")))
-    cat("    Sites the caller did emit but could not call (./., multi-allelic)\n")
-    cat("    are left missing: those are refusals, not reference calls.\n")
-  }
-  if (length(skipped)) {
-    cat(sprintf("==> --assume_homref NOT applied to %d sample(s) -- not WGS, assay unknown, or nothing observed: %s\n",
-                length(skipped), paste(utils::head(skipped, 8), collapse = ", ")))
-    cat("    Supply --seq_manifest to identify assays, or leave the flag off.\n")
-  }
-} else {
-  cat("==> unobserved sites left missing; each pair is scored on the sites\n")
-  cat("    both samples actually carry (--assume_homref TRUE fills them for\n")
-  cat("    WGS samples only).\n")
-}
+# A site with no sequencing record is left missing, never filled as hom-ref.
+# 01 runs `bcftools call -c` without -v, so a record is written at every
+# covered panel site, 0/0 included -- no record therefore means no reads, not
+# reference. Filling would also skip the --min_depth check, and it can only
+# ever create agreement, never disagreement, so every error it makes pushes a
+# pair toward MATCH. Each pair is scored on the sites both samples carry.
+cat("==> unobserved sites left missing; each pair is scored on the sites\n")
+cat("    both samples actually carry.\n")
 
 cat(sprintf("==> %d sites | %d array samples | %d sequencing samples\n",
             length(shared), ncol(A), ncol(V)))
@@ -397,8 +370,13 @@ message("==> 3/3  comparing")
 # homozygote labelling cannot change, and is computed over every shared site.
 # concordance compares dosages as they stand, so it is computed only over the
 # sites x_oriented marks as oriented; where that mask is NULL (array against
-# array, where both sides carry the same arbitrary labelling and it cancels)
-# every shared site counts.
+# array, where both sides carry the same labelling and it cancels) every
+# shared site counts. Strictly that cancelling is a within-platform argument
+# -- each platform is oriented separately, so a cross-platform array pair
+# relies on the two derivations agreeing rather than on cancellation. They do
+# agree now that EPICv1 is corrected (the four EPICv1/EPICv2 pairs score
+# concordance equal to het_agree, with no opposite homozygotes), which is
+# what makes those pairs a test of the orientation rather than a free pass.
 pairwise <- function(X, Y, x_oriented = NULL) {
   out <- expand.grid(x = colnames(X), y = colnames(Y), stringsAsFactors = FALSE)
   out$n_sites <- out$n_sites_oriented <- out$n_opposite_hom <- NA_integer_
@@ -447,15 +425,30 @@ pairwise <- function(X, Y, x_oriented = NULL) {
 # most often a sequencing sample that produced no usable genotype anywhere.
 # It used to come out as NA, which the summary counts then skipped over, so
 # the run reported fewer pairs than it had written.
-call_pair <- function(het_agree, n_sites) {
+#
+# BOTH scores must clear their thresholds. het_agree alone counts a pair that
+# shares no allele at a site -- dosage 0 against dosage 2 -- as agreement,
+# because both sides are homozygous and that is all it asks. That blindness is
+# what makes it immune to the array's homozygote labelling, and it is why the
+# verdict and the ranking are still made on it. But it means het_agree cannot
+# see an exclusion, and an exclusion is the strongest evidence against a pair.
+# concordance can see it, and now that all three platforms are oriented
+# against matched WGS it is trustworthy enough to be required rather than
+# merely reported. The two are far apart on unrelated pairs and together on
+# true ones, so requiring both costs nothing and closes the gap.
+#
+# A pair with no oriented site in common has concordance NA. That is not
+# evidence of a match, so it cannot clear the threshold.
+call_pair <- function(het_agree, n_sites, concordance) {
   out <- rep(NA_character_, length(het_agree))
   known <- !is.na(het_agree)
   out[!known] <- "no_overlap"
   thin <- known & n_sites < opt$min_sites
   out[thin] <- "insufficient_sites"
   rest <- known & !thin
-  out[rest & het_agree < opt$match_at] <- "MISMATCH"
-  matched <- rest & het_agree >= opt$match_at
+  conc_ok <- !is.na(concordance) & concordance >= opt$concordance_at
+  out[rest & (het_agree < opt$match_at | !conc_ok)] <- "MISMATCH"
+  matched <- rest & het_agree >= opt$match_at & conc_ok
   out[matched] <- ifelse(
     n_sites[matched] < opt$tentative_sites_below |
       het_agree[matched] < opt$tentative_het_below,
@@ -488,7 +481,7 @@ opposite_hom_sites <- function(pairs, X, Y, x_oriented, comparison) {
 
 # Site and probe context for those rows, from the array side: 03 does not read
 # the chemistry table, so rsid plus array_type is what lets a row be looked up
-# in outputs/array_rs_probe_chemistry.tsv, where the Type I/II design and the
+# in panel/array_rs_probe_chemistry.tsv, where the Type I/II design and the
 # derived polarity live.
 arr_site_ctx <- arr %>%
   select(sample, rsid, array_type, chrom, pos, ref, alt, flip, n_probe,
@@ -531,7 +524,7 @@ res <- data.frame(
 # legitimately match more than one sequencing sample -- a tumour and its
 # matched normal are the same donor -- and a second match is a finding, not a
 # runner-up to be discarded.
-res$call <- call_pair(res$het_agree, res$n_sites)
+res$call <- call_pair(res$het_agree, res$n_sites, res$concordance)
 
 hit <- res$call %in% c("MATCH", "TENTATIVE_MATCH") &
   !is.na(res$n_opposite_hom) & res$n_opposite_hom > 0L
@@ -590,8 +583,8 @@ top <- res[res$rank == 1L, , drop = FALSE]
 cat(sprintf("==> %d array x sequencing pairs -> %s\n", nrow(res), opt$all_matches_out))
 cat(sprintf("    every pair:            %s\n", tally(res$call)))
 cat(sprintf("    rank 1, one per array: %s\n", tally(top$call)))
-cat(sprintf("    (%d array samples, het_agree >= %s on at least %d shared sites)\n",
-            nrow(top), opt$match_at, opt$min_sites))
+cat(sprintf("    (%d array samples; MATCH needs het_agree >= %s AND concordance >= %s, on at least %d shared sites)\n",
+            nrow(top), opt$match_at, opt$concordance_at, opt$min_sites))
 stopifnot(sum(!is.na(res$call)) == nrow(res))
 if (ncol(V) == 1L) {
   cat("    only one sequencing sample, so there is no runner-up and no margin:\n")
@@ -609,8 +602,10 @@ if (isTRUE(opt$array_vs_array)) {
     cat("==> array-vs-array skipped: need at least 2 array samples, have",
         ncol(A), "\n")
   } else {
-    # No orientation mask: both array samples carry the same labelling at a
-    # site, arbitrary or not, so it cancels between them.
+    # No orientation mask: two array samples on the SAME platform carry the
+    # same labelling at a site, arbitrary or not, so it cancels between them.
+    # A cross-platform pair instead relies on the two platforms' derivations
+    # agreeing -- see the note on pairwise() above.
     ap <- pairwise(A, A)
     ap <- ap[ap$x < ap$y, , drop = FALSE]
     ap <- data.frame(
@@ -623,7 +618,7 @@ if (isTRUE(opt$array_vs_array)) {
       concordance      = round(ap$concordance, 4),
       n_opposite_hom   = ap$n_opposite_hom,
       stringsAsFactors = FALSE)
-    ap$call <- call_pair(ap$het_agree, ap$n_sites)
+    ap$call <- call_pair(ap$het_agree, ap$n_sites, ap$concordance)
 
     aa_hit <- ap$call %in% c("MATCH", "TENTATIVE_MATCH") &
       !is.na(ap$n_opposite_hom) & ap$n_opposite_hom > 0L
@@ -660,12 +655,19 @@ if (is.null(opp) || !nrow(opp)) {
                 y_sample = character(), pair_call = character(),
                 rsid = character(), dose_x = integer(), dose_y = integer())
 }
+# Both sides carry array_type and flip, because orientation is derived per
+# platform: in a cross-platform pair the two sides can disagree about which
+# homozygote is which, and that is the difference between a panel bug and a
+# real exclusion. flip_y / array_type_y are NA where y is a sequencing
+# sample, which is itself the statement that y has no orientation to compare.
 opp <- opp %>%
   left_join(arr_site_ctx, by = c("x_sample" = "sample", "rsid" = "rsid")) %>%
-  left_join(select(arr_site_ctx, sample, rsid, beta_y = beta, detp_y = detp),
+  left_join(select(arr_site_ctx, sample, rsid, array_type_y = array_type,
+                   flip_y = flip, beta_y = beta, detp_y = detp),
             by = c("y_sample" = "sample", "rsid" = "rsid")) %>%
   select(comparison, x_sample, y_sample, pair_call, rsid, chrom, pos, ref, alt,
-         array_type, flip, n_probe, dose_x, dose_y,
+         array_type_x = array_type, flip_x = flip, array_type_y, flip_y,
+         n_probe, dose_x, dose_y,
          beta_x = beta, detp_x = detp, beta_y, detp_y) %>%
   arrange(comparison, x_sample, y_sample, chrom, pos)
 write.table(opp, opt$opposite_hom_out, sep = "\t", quote = FALSE,
@@ -679,7 +681,7 @@ if (nrow(opp)) {
   cat("    a site recurring across unrelated matched pairs is the panel's\n")
   cat("    fault, not the samples'.\n")
   print(as.data.frame(utils::head(
-    count(opp, array_type, rsid, name = "n_pairs") %>% arrange(desc(n_pairs)), 10)),
+    count(opp, array_type_x, rsid, name = "n_pairs") %>% arrange(desc(n_pairs)), 10)),
     row.names = FALSE)
 } else {
   cat(sprintf("\n==> no opposite-homozygote sites in any matched pair -> %s (header only)\n",
@@ -689,12 +691,14 @@ if (nrow(opp)) {
 cat("\n==> best match per array sample (rank 1 of each group)\n")
 print(top[order(-top$het_agree, -top$n_sites), setdiff(names(top), "rank")],
       row.names = FALSE, digits = 3)
-cat("\nThe call is het_agree against --match_at, and the row above it was\n")
-cat("chosen on the same number. Read it beside the margin: a MATCH with a\n")
-cat("thin lead over the runner-up means the site set is too sparse to\n")
-cat("separate two candidates, not that the call is wrong. concordance is\n")
-cat("corroboration over the oriented sites only; where it sits well below\n")
-cat("het_agree, orientation is the suspect, not identity.\n")
+cat("\nA MATCH clears BOTH het_agree >= --match_at and concordance >=\n")
+cat("--concordance_at. The row above was RANKED on het_agree alone, which\n")
+cat("is the metric invariant to the array's homozygote labelling. Read it\n")
+cat("beside the margin: a MATCH with a thin lead over the runner-up means\n")
+cat("the site set is too sparse to separate two candidates, not that the\n")
+cat("call is wrong. Where concordance sits well below het_agree, orientation\n")
+cat("is the suspect rather than identity -- and that gap is now what keeps\n")
+cat("such a pair from being called a MATCH.\n")
 
 # ---- 6. exit status ----------------------------------------------------
 # A sequencing sample with no usable genotype has not been checked, and a

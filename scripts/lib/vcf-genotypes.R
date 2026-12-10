@@ -122,14 +122,33 @@ bcftools_failure <- function(path, r) {
 # where both clear the site floor the sample ties with itself and `margin`
 # collapses to 0 on a correct call.
 #
-# The rule is the same as the .gz pass, most panel records, tie-broken on
-# mtime, and it is always logged: a resequenced sample called against the same
-# panel is exactly the case record count cannot settle, and there the newer
-# file is the one meant. A multi-sample file is never folded away -- the other
-# samples in it would go with it -- so those are reported and left alone.
+# The rule is most panel records, and it is always logged: a resequenced
+# sample called against the same panel is exactly the case record count
+# cannot settle, and there the newer file is the one meant. A multi-sample
+# file is never folded away -- the other samples in it would go with it -- so
+# those are reported and left alone.
+#
+# "Newer" is read from the _YYYYMMDD stamp these filenames carry, not from
+# file.mtime: mtime is when the file was downloaded or checked out, which says
+# nothing about when the sample was called, and a fresh clone resets it on
+# every file at once. mtime is kept only as a last resort, for a pair where
+# neither name carries a date.
 #
 # Takes and returns the read_seq_genotypes entry list: path, base, samples,
 # gt, n.
+
+# The _YYYYMMDD in e.g. BA_P5G8YSWE_20250627.bcf.called.vcf, as a number.
+# NA when the name carries no such stamp, which sorts last.
+vcf_file_date <- function(paths) {
+  m <- regmatches(basename(paths),
+                  regexpr("_(19|20)[0-9]{6}(?![0-9])", basename(paths),
+                          perl = TRUE))
+  out <- rep(NA_real_, length(paths))
+  has <- vapply(regexpr("_(19|20)[0-9]{6}(?![0-9])", basename(paths),
+                        perl = TRUE), function(i) i > 0L, logical(1))
+  out[has] <- as.numeric(sub("^_", "", m))
+  out
+}
 dedupe_by_bioassay <- function(kept) {
   if (length(kept) < 2L) return(kept)
   ba <- vapply(kept, function(e) vcf_bioassay(e$base), character(1))
@@ -149,7 +168,9 @@ dedupe_by_bioassay <- function(kept) {
               "the stale file to score it once.")
       next
     }
-    best <- ix[order(-n, -as.numeric(file.mtime(paths)))][1]
+    dt <- vcf_file_date(paths)
+    best <- ix[order(-n, -dt, -as.numeric(file.mtime(paths)),
+                     na.last = TRUE)][1]
     message("       scoring ", id, " from ", basename(kept[[best]]$path), " (",
             kept[[best]]$n, " records); ignoring ",
             paste(basename(vapply(kept[setdiff(ix, best)], function(e) e$path,
@@ -349,7 +370,16 @@ read_array_vcf <- function(path) {
     message("       Every site in it counts as unoriented, so concordance is ",
             "withheld. Rerun 02 to fix.")
   }
-  array_type <- sub("-methyl-snp-genotypes\\.hg38\\.vcf$", "", basename(path))
+  # 02 declares the array type in the header. Fall back to the filename for a
+  # VCF written before it did -- but only when the name is bare, because a
+  # prefixed name would otherwise yield "<cohort>-IlluminaHumanMethylationEPIC"
+  # and split one platform into two.
+  at_line <- grep("^##array_type=", lines[seq_len(head_i)], value = TRUE)
+  array_type <- if (length(at_line)) {
+    sub("^##array_type=", "", at_line[1])
+  } else {
+    sub("-methyl-snp-genotypes\\.hg38\\.vcf$", "", basename(path))
+  }
   tab$.flip <- ifelse(is.na(flip_chr), NA, flip_chr == "1")
   tab$.nprobe <- suppressWarnings(as.integer(info_field(info, "NPROBE")))
   tab %>%
