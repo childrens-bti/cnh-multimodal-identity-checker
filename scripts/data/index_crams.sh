@@ -2,8 +2,9 @@
 # Build the missing .crai indexes for downloaded CRAMs.
 #
 # fetch_crams.sh takes the .crai from S3 where there is one, but most samples
-# have none. Step 01 runs `bcftools mpileup -r <chr>` per chromosome and needs
-# the index to jump, so this has to happen before the pipeline will run.
+# have none. Step 01 runs one `bcftools mpileup -R <bed>` pass and seeks to
+# each panel site through the index, so this has to happen before the
+# pipeline will run -- and without it mpileup reads the whole CRAM.
 #
 # Indexing reads the CRAM once and writes a few MB; it needs no reference.
 # Run it inside the project container, which has samtools.

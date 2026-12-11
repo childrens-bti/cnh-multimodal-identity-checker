@@ -35,9 +35,6 @@ tmp/
 # panel in one pass, and the reviewable record of a run is the TSV tables,
 # not the VCFs behind them.
 outputs/*.vcf
-# The per-chromosome pileup intermediates are the exception. They are derived
-# from the CRAMs, and 01 rebuilds them on demand.
-outputs/pileup-parts/
 params/*
 !params/.gitkeep
 test/
