@@ -84,9 +84,14 @@ vcf_base <- function(path) sub("\\.vcf$", "", sub("\\.gz$", "", basename(path)))
 # CAVATICA BA_X.vcf.gz -- and 03 keys its output on the id, not the file name,
 # so two files for one id would become two rows for one sample. [A-Za-z0-9]
 # rather than [^_] so the suffixes are not swallowed into the id.
+#
+# B[AS]_ rather than BA_: Kids First names a sample by its biospecimen id
+# (BS_...), and with only BA_ recognised those files get no id at all --
+# duplicates for one sample stop collapsing and seq_bioassay falls back to the
+# file name, which no longer joins to the histologies.
 vcf_bioassay <- function(base) {
-  ifelse(grepl("^BA_[A-Za-z0-9]+", base),
-         sub("^(BA_[A-Za-z0-9]+).*$", "\\1", base), NA_character_)
+  ifelse(grepl("^B[AS]_[A-Za-z0-9]+", base),
+         sub("^(B[AS]_[A-Za-z0-9]+).*$", "\\1", base), NA_character_)
 }
 
 # bcftools, with its exit status and its complaint both kept. system2(stderr =

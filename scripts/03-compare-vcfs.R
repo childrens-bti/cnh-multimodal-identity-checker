@@ -272,8 +272,9 @@ if (n_unoriented) {
 # says what it is without needing the manifests open beside it.
 # [A-Z0-9] rather than [^_]: a bioassay id is letters and digits, and the VCFs
 # 01 writes are named BA_XXXXXXXX.bcf.called.vcf, so [^_] would swallow the
-# .bcf.called suffix and no row would ever join to the manifest.
-seq_col_bioassay <- function(x) sub("^(BA_[A-Za-z0-9]+).*$", "\\1", sub(":.*$", "", x))
+# .bcf.called suffix and no row would ever join to the manifest. B[AS]_ because
+# Kids First names its samples by biospecimen id (BS_...); see vcf_bioassay().
+seq_col_bioassay <- function(x) sub("^(B[AS]_[A-Za-z0-9]+).*$", "\\1", sub(":.*$", "", x))
 
 # The bioassay id is not a unique key on the sequencing side. read_seq_genotypes
 # keys a multi-sample VCF as file:sample, and seq_col_bioassay strips that

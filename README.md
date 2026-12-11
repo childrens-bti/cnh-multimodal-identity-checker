@@ -692,7 +692,10 @@ given.
   `--cram-dir`, so `01` has nothing to do. They must carry records at the
   array sites (a VCF called against some other panel will overlap at
   rs3818562 and nothing else, and those samples land in `insufficient_sites`),
-  and the filename must start `BA_<id>` so the bioassay can be parsed out.
+  and the filename must start `BA_<id>` or `BS_<id>` (Kids First biospecimen
+  ids) so the bioassay can be parsed out. A name carrying neither is scored
+  under the file name instead, and two files for one sample are then no
+  longer recognised as one sample.
 
 Only WGS works in practice — see *Why only WGS works*. WXS and RNA-Seq samples
 are still run and reported, they just land in `insufficient_sites`.
