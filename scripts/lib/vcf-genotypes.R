@@ -205,6 +205,18 @@ dedupe_by_bioassay <- function(kept) {
 #
 # -R needs an index; -T streams, which is fine at the size of these files.
 # AD rather than DP because `bcftools call -c` writes no FORMAT/DP.
+#
+# INDELS ARE DROPPED. This panel is 65 SNVs, and an indel record at one of
+# those positions is never the genotype wanted -- but it is read as one. A
+# VCF called without `mpileup -I` carries a second record wherever mpileup
+# saw an indel candidate, and `call -c` writes that record even where it
+# calls no indel: REF with ALT ".", GT 0/0. At a panel position that reads as
+# a hom-ref SNV call, and being the later record it replaced the real
+# genotype in the matrix. A called indel (ALT "TAG") was dropped for its
+# alleles, but took its site with it. Both are dropped here instead, by the
+# INFO/INDEL flag where the header declares it and by allele shape either
+# way, and a position still left with two records for one sample stops the
+# run rather than letting record order decide a genotype.
 read_seq_genotypes <- function(vcf_dir, sites_bed) {
   if (nchar(Sys.which("bcftools")) == 0L) {
     stop("bcftools not found -- run this from inside the project container")
@@ -222,14 +234,35 @@ read_seq_genotypes <- function(vcf_dir, sites_bed) {
   # %AD would fail every cohort VCF called before AD was emitted -- turning
   # "this sample has no depth to filter on", which --min-depth is built to
   # tolerate, into "this sample could not be read at all".
-  fmt_with_ad <- "[%CHROM\\t%POS\\t%REF\\t%ALT\\t%SAMPLE\\t%GT\\t%AD\\n]"
-  fmt_no_ad <- "[%CHROM\\t%POS\\t%REF\\t%ALT\\t%SAMPLE\\t%GT\\t.\\n]"
-  has_ad <- function(path) {
+  # INFO/INDEL is asked for on the same terms: mpileup declares it, but a VCF
+  # from another caller may not, and an undeclared tag in -f is fatal.
+  query_format <- function(ad, indel) {
+    paste0("[%CHROM\\t%POS\\t%REF\\t%ALT\\t%SAMPLE\\t%GT\\t",
+           if (ad) "%AD" else ".", "\\t",
+           if (indel) "%INFO/INDEL" else ".", "\\n]")
+  }
+  declares <- function(path, pattern) {
     h <- bcftools_run(c("view", "-h", shQuote(path)))
-    h$status == 0L && any(grepl("^##FORMAT=<ID=AD[,>]", h$txt))
+    h$status == 0L && any(grepl(pattern, h$txt))
+  }
+  has_ad <- function(path) declares(path, "^##FORMAT=<ID=AD[,>]")
+  has_indel_flag <- function(path) declares(path, "^##INFO=<ID=INDEL[,>]")
+
+  # A record this panel can be read from: one reference base against named
+  # alleles that are each one base. "." and the <*>/<NON_REF> placeholders
+  # are not alleles, and a record carrying only those is still a SNV record
+  # -- that is what an uncalled site looks like under `call -c`.
+  is_snv <- function(ref, alt) {
+    named <- strsplit(ifelse(is.na(alt), ".", alt), ",", fixed = TRUE)
+    !is.na(ref) & nchar(ref) == 1L &
+      vapply(named, function(x) {
+        x <- x[!x %in% c(".", "<*>", "<NON_REF>", "")]
+        !length(x) || all(nchar(x) == 1L)
+      }, logical(1))
   }
   failed <- character(0)
   n_no_ad <- 0L
+  n_indel <- 0L
   read_one <- vector("list", length(paths))
   for (i in seq_along(paths)) {
     v <- paths[i]
@@ -250,7 +283,7 @@ read_seq_genotypes <- function(vcf_dir, sites_bed) {
     ad <- has_ad(v)
     if (!ad) n_no_ad <- n_no_ad + 1L
     q <- bcftools_run(c("query", sel, "-f",
-                        shQuote(if (ad) fmt_with_ad else fmt_no_ad), shQuote(v)))
+                        shQuote(query_format(ad, has_indel_flag(v))), shQuote(v)))
     if (q$status != 0L) {
       failed <- c(failed, bcftools_failure(v, q))
       next
@@ -258,16 +291,41 @@ read_seq_genotypes <- function(vcf_dir, sites_bed) {
     txt <- q$txt[nzchar(q$txt)]
     gt <- NULL
     if (length(txt)) {
+      # colClasses: without it a column holding only "T" is read as logical
+      # TRUE, and every record of that sample is then dropped downstream as
+      # an allele mismatch. It cannot happen across 65 mixed sites, but it
+      # can for an exome or RNA-Seq sample covering one or two of them.
       f <- utils::read.delim(text = paste(txt, collapse = "\n"), header = FALSE,
-                             stringsAsFactors = FALSE, quote = "")
+                             stringsAsFactors = FALSE, quote = "",
+                             colClasses = "character")
       gt <- tibble(file = vcf_base(v),
                    chrom = as.character(f[[1]]), pos = as.integer(f[[2]]),
                    ref = as.character(f[[3]]), alt = as.character(f[[4]]),
                    sample = as.character(f[[5]]), gt = as.character(f[[6]]),
-                   ad = as.character(f[[7]]))
+                   ad = as.character(f[[7]]),
+                   indel = as.character(f[[8]]))
+      drop_rec <- gt$indel == "1" | !is_snv(gt$ref, gt$alt)
+      n_indel <- n_indel + sum(drop_rec)
+      gt <- gt[!drop_rec, , drop = FALSE]
+      gt$indel <- NULL
+
+      # What is left must be one record per sample per position. Anything
+      # else means record order decides a genotype, which is how an indel
+      # record overwrote a real call in the first place.
+      dup <- duplicated(gt[c("sample", "chrom", "pos")]) |
+        duplicated(gt[c("sample", "chrom", "pos")], fromLast = TRUE)
+      if (any(dup)) {
+        at <- unique(paste0(gt$chrom[dup], ":", gt$pos[dup]))
+        stop(basename(v), ": more than one record at ", length(at),
+             " panel position(s) for the same sample (",
+             paste(utils::head(at, 5), collapse = ", "),
+             "). Which record is the genotype cannot be decided here. ",
+             "Recall the sample with `bcftools mpileup -I` as 01 does, or ",
+             "normalise the VCF, and rerun.")
+      }
     }
     read_one[[i]] <- list(path = v, base = vcf_base(v), samples = samples,
-                          gt = gt, n = length(txt))
+                          gt = gt, n = if (is.null(gt)) 0L else nrow(gt))
   }
   if (length(failed)) {
     stop("bcftools could not read ", length(failed), " VCF(s) in ", vcf_dir, ":\n",
@@ -277,6 +335,10 @@ read_seq_genotypes <- function(vcf_dir, sites_bed) {
          "mistaken for a sample that did not match.")
   }
   read_one <- read_one[!vapply(read_one, is.null, logical(1))]
+  if (n_indel > 0L) {
+    message("    note: ", n_indel, " indel or multi-base record(s) at panel ",
+            "sites dropped; the panel is SNVs only")
+  }
   if (n_no_ad > 0L) {
     message("    note: ", n_no_ad, " VCF(s) declare no FORMAT/AD -- their ",
             "genotypes are kept with no depth, so --min_depth cannot screen them")

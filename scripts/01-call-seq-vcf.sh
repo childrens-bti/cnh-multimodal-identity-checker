@@ -14,6 +14,14 @@
 # ~50 GB CRAM to keep 65 of them. It also means there is nothing to
 # parallelise and no per-chromosome parts to stage, resume or invalidate.
 #
+# -I (--skip-indels) because this panel is 65 SNVs and an indel record only
+# ever gets in their way. mpileup otherwise emits a separate record at an
+# indel candidate, and `call -c` keeps it even when it calls no indel: at a
+# panel position that second record is written REF/./0/0, which reads as a
+# hom-ref SNV call and overwrites the real genotype. The reader in
+# scripts/lib/vcf-genotypes.R drops such records for VCFs called elsewhere,
+# but the ones this script writes should not contain them in the first place.
+#
 # The BED must be the array panel, not the 20,920-site NGSCheckMate panel:
 # 03 compares the array sites and nothing else. If you need VCFs that also
 # feed NGSCheckMate, call that panel separately -- do not widen this one.
@@ -71,7 +79,7 @@ mkdir -p "$(dirname "$OUT")"
 
 if [[ $DRY_RUN -eq 1 ]]; then
   echo "dry run; would run:"
-  echo "  bcftools mpileup --fasta-ref ${REF} -R ${BED} ${CRAM} |"
+  echo "  bcftools mpileup -I --fasta-ref ${REF} -R ${BED} ${CRAM} |"
   echo "    bcftools call -c > ${OUT}.tmp && mv ${OUT}.tmp ${OUT}"
   exit 0
 fi
@@ -84,7 +92,7 @@ fi
 # pipefail is set, so a failure in mpileup fails the pipeline and the .tmp is
 # never moved into place.
 echo "==> pileup at $(grep -c . "$BED") sites, then call"
-bcftools mpileup --fasta-ref "$REF" -R "$BED" "$CRAM" |
+bcftools mpileup -I --fasta-ref "$REF" -R "$BED" "$CRAM" |
   bcftools call -c > "${OUT}.tmp"
 # -f because an existing VCF may be owned by another user or read-only -- a
 # run inside the container writes as root, a run outside as you. Without it
