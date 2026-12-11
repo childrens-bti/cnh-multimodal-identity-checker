@@ -27,13 +27,11 @@ source "${REPO}/scripts/data/lib/s3-crams.sh"
 # Harmonized CRAMs are split across more than one prefix, and the same
 # bioassay can appear under several of them -- an earlier alignment in one, a
 # re-alignment in another. Every prefix is searched for every bioassay and the
-# newest object wins, so nothing here is keyed to a particular sample. That
-# choice lives in s3_cram_plan, shared with slice_crams.sh, so downloading
-# and slicing cannot end up on different files for one sample.
-PREFIXES=(
-  "s3://bti-private-us-east-1-prd-fonseca-lab/rare-brain-tumor-program/harmonized"
-  "s3://bti-private-us-east-1-prd-fonseca-lab/harmonized"
-)
+# newest object wins, so nothing here is keyed to a particular sample. Both
+# the prefix list (S3_CRAM_PREFIXES) and the choice itself (s3_cram_plan)
+# live in lib/s3-crams.sh, shared with slice_crams.sh, so downloading and
+# slicing cannot end up on different files for one sample.
+PREFIXES=("${S3_CRAM_PREFIXES[@]}")
 PROFILE="${AWS_PROFILE_OVERRIDE:-cnh-sso}"
 DEST="${REPO}/data/cram"
 DRY_RUN=0

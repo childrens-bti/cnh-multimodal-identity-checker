@@ -35,8 +35,10 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${REPO}/scripts/data/lib/s3-crams.sh"
+# The prefix list lives in lib/s3-crams.sh, shared with fetch_crams.sh, so a
+# prefix added for downloading is searched for slicing too. --prefix replaces
+# it.
 PREFIXES=()
-DEFAULT_PREFIXES=("s3://bti-private-us-east-1-prd-gilbert-lab/harmonized")
 PROFILE="${AWS_PROFILE_OVERRIDE:-cnh-sso}"
 IMAGE="pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest"
 REF_NAME="Homo_sapiens_assembly38.fasta"
@@ -62,7 +64,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ ${#PREFIXES[@]} -gt 0 ]] || PREFIXES=("${DEFAULT_PREFIXES[@]}")
+[[ ${#PREFIXES[@]} -gt 0 ]] || PREFIXES=("${S3_CRAM_PREFIXES[@]}")
 for f in "$BED" "${REPO}/data/${REF_NAME}"; do
   [[ -s "$f" ]] || { echo "missing or empty: $f" >&2; exit 1; }
 done

@@ -13,6 +13,16 @@
 # what happened with BA_P5G8YSWE, whose 2025-05-03 alignment is tagged
 # BA_3QEZG9N8 (RR199 normal).
 #
+# The harmonized CRAMs are spread across more than one bucket and prefix, so
+# every one of these is searched for every bioassay and the newest object
+# wins. Keeping the list here rather than in each script is what makes the
+# two agree: a prefix added for downloading is searched for slicing too.
+S3_CRAM_PREFIXES=(
+  "s3://bti-private-us-east-1-prd-fonseca-lab/rare-brain-tumor-program/harmonized"
+  "s3://bti-private-us-east-1-prd-fonseca-lab/harmonized"
+  "s3://bti-private-us-east-1-prd-gilbert-lab/harmonized"
+)
+
 # s3_cram_plan PROFILE REQUIRE_INDEX FILTER_FILE PREFIX [PREFIX...]
 #   REQUIRE_INDEX  1 to consider only CRAMs that have a .crai beside them
 #                  (slicing seeks through the index and cannot work without
