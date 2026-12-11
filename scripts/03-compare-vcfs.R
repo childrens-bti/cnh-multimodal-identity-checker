@@ -5,6 +5,14 @@
 # assumed: a sequencing record naming REF/ALT the other way round has its
 # dosage inverted, and one naming different alleles altogether is dropped.
 #
+# The chrX and chrY sites are left out of every score by default
+# (--include_sex_chrom keeps them). A male is homozygous at every chrX site on
+# both platforms, so any two males agree there whether or not they are the
+# same donor -- on this cohort that alone is what lifted the unrelated-pair
+# ceiling from 0.717 to 0.746. They are still called and still reported, as
+# each sample's chrX het count beside the scores, which is a sex check rather
+# than an identity one.
+#
 # Four numbers per pair, because the panel is thin enough that one of them
 # agreeing is not worth believing on its own:
 #   n_sites           sites the pair both called
@@ -109,6 +117,13 @@ option_list <- list(
   make_option("--allow_empty_array_samples", type = "logical", default = FALSE,
               help = "The same, for an array sample whose genotypes were all
               masked. Default FALSE"),
+  make_option("--include_sex_chrom", type = "logical", default = FALSE,
+              help = "Score the chrX and chrY sites alongside the autosomes.
+              Off by default: a male is homozygous at every chrX site on both
+              platforms, so any two males agree there whether or not they are
+              the same person, which inflates het_agree for male-male pairs.
+              The sites are still called and still reported, as the
+              chrx_het/chrx_sites columns. Default FALSE"),
   make_option("--gzip_out", type = "logical", default = FALSE,
               help = "Write the output tables gzipped, appending .gz to each
               path. A cohort of a few thousand samples on each side is
@@ -286,6 +301,54 @@ V <- matrix(NA_integer_, length(shared), length(seq_cols),
 keep_v <- seq$rsid %in% shared
 V[cbind(match(seq$rsid[keep_v], shared),
         match(seq$key[keep_v], seq_cols))] <- seq$dose[keep_v]
+
+# ---- 1d. the sex chromosomes ------------------------------------------
+# Counted here and then dropped from the scores, because a chrX site is not
+# the same evidence as an autosomal one. A male carries one X, so he is
+# homozygous at every chrX site on the array and on the sequencing side
+# alike, and any two males therefore "agree" on het-vs-hom at all of them
+# whether or not they are the same donor. On the committed cohort that is
+# what put the unrelated-pair ceiling at 0.746: male-male pairs score 1.000
+# across the chrX sites, and the same pairs drop to 0.717 on the autosomes
+# alone. No call turns on it today, but it makes a score depend on the sex of
+# the two samples, and it narrows the margin exactly where the panel is
+# thinnest. Male chrX also carries half the depth, so it fails --min_depth
+# more often, and a tumour that has lost an X reads male at these sites.
+#
+# What the sites are good for is the sex check itself, so the het count and
+# the called-site count go into the output per sample rather than into the
+# score: a sample with no chrX het is male (or has lost an X), and two
+# samples disagreeing on that are worth a second look. Reported, not judged
+# on -- X loss is common in tumours, which is exactly the population here.
+sex_chrom <- c("chrX", "chrY")
+chrx_rsid <- sites$rsid[sites$chrom == "chrX"]
+chrx_count <- function(M) {
+  i <- rownames(M) %in% chrx_rsid
+  list(het = colSums(M[i, , drop = FALSE] == 1L, na.rm = TRUE),
+       sites = colSums(!is.na(M[i, , drop = FALSE])))
+}
+arr_chrx <- chrx_count(A)
+seq_chrx <- chrx_count(V)
+
+sex_rsid <- sites$rsid[sites$chrom %in% sex_chrom]
+if (!isTRUE(opt$include_sex_chrom)) {
+  keep <- !(shared %in% sex_rsid)
+  cat(sprintf("==> %d of %d sites are on %s and are left out of the scores (--include_sex_chrom to keep them); they are still reported as chrx_het / chrx_sites\n",
+              sum(!keep), length(shared), paste(sex_chrom, collapse = "/")))
+  shared <- shared[keep]
+  A <- A[keep, , drop = FALSE]
+  A_oriented <- A_oriented[keep, , drop = FALSE]
+  V <- V[keep, , drop = FALSE]
+  if (!length(shared)) {
+    stop("every shared site is on ", paste(sex_chrom, collapse = "/"),
+         " -- nothing left to score. Pass --include_sex_chrom TRUE to score ",
+         "them anyway, knowing that two males agree at all of them.")
+  }
+} else {
+  cat("==> scoring the chrX/chrY sites alongside the autosomes, as asked:\n")
+  cat("    two male samples agree on het-vs-hom at every one of them, same\n")
+  cat("    donor or not, so an unrelated male-male pair scores higher here.\n")
+}
 
 n_unoriented <- sum(!apply(A_oriented, 1, any))
 if (n_unoriented) {
@@ -564,6 +627,14 @@ res <- data.frame(
   n_identical    = res$n_identical,
   concordance    = round(res$concordance, 4),
   n_opposite_hom = res$n_opposite_hom,
+  # Sex consistency, not identity: the chrX sites are out of the scores
+  # above. A sample with 0 hets over a decent chrX site count is male or has
+  # lost an X; a pair disagreeing on that is worth a second look, but a
+  # tumour losing an X is common enough that it is not called on.
+  array_chrx_het   = unname(arr_chrx$het[res$array]),
+  array_chrx_sites = unname(arr_chrx$sites[res$array]),
+  seq_chrx_het     = unname(seq_chrx$het[res$vcf]),
+  seq_chrx_sites   = unname(seq_chrx$sites[res$vcf]),
   .vcf_key       = res$vcf,
   stringsAsFactors = FALSE)
 
@@ -627,7 +698,8 @@ rownames(res) <- NULL
 res <- res[, c("array_bioassay", "array_assay", "seq_bioassay", "seq_sample",
                "seq_vcf", "seq_assay", "n_sites", "het_agree",
                "n_sites_oriented", "n_identical", "concordance",
-               "n_opposite_hom", "rank", "margin", "call")]
+               "n_opposite_hom", "array_chrx_het", "array_chrx_sites",
+               "seq_chrx_het", "seq_chrx_sites", "rank", "margin", "call")]
 all_matches_path <- write_tsv_out(res, opt$all_matches_out)
 
 # Every row is accounted for in these counts: they have to add up to the
@@ -677,6 +749,10 @@ if (isTRUE(opt$array_vs_array)) {
       n_identical      = ap$n_identical,
       concordance      = round(ap$concordance, 4),
       n_opposite_hom   = ap$n_opposite_hom,
+      chrx_het_1       = unname(arr_chrx$het[ap$x]),
+      chrx_sites_1     = unname(arr_chrx$sites[ap$x]),
+      chrx_het_2       = unname(arr_chrx$het[ap$y]),
+      chrx_sites_2     = unname(arr_chrx$sites[ap$y]),
       stringsAsFactors = FALSE)
     ap$call <- call_pair(ap$het_agree, ap$n_sites, ap$concordance)
 

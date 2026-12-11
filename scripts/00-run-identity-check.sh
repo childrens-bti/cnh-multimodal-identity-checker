@@ -31,6 +31,12 @@
 # can compare. bcftools seeks to them through the .crai, so a CRAM is read at
 # 65 positions rather than end to end.
 #
+# 8 of those 65 are on chrX. They are called like any other site, but 03
+# leaves them out of the scores unless --include-sex-chrom is given: a male
+# is homozygous at every one of them on both platforms, so two unrelated
+# males agree there perfectly. They are reported instead as each sample's
+# chrX het count, which is a sex check.
+#
 # WHY NOT NGSCheckMate / somalier
 # -------------------------------
 # Both can be given custom sites (NGSCheckMate via -bed, somalier via
@@ -45,7 +51,7 @@
 #       [--snp-dir DIR] [--prefix P] [--vcf-dir DIR] [--out-dir DIR]
 #       [--sites-bed BED] [--probe-chemistry TSV] [--ref FA]
 #       [--seq-manifest TSV] [--with-call] [--array-vs-array] [--min-depth N]
-#       [--concordance-at F] [--gzip-out]
+#       [--concordance-at F] [--gzip-out] [--include-sex-chrom]
 #       [--allow-empty-seq-samples] [--allow-empty-array-samples]
 #
 # --cram-dir and --prefix may each be repeated, which is how two cohorts are
@@ -105,6 +111,10 @@ ALLOW_EMPTY_ARR=FALSE
 # A cohort of thousands on each side is millions of pairs and about a
 # gigabyte of table; that is when to turn it on.
 GZIP_OUT=FALSE
+# The chrX/chrY sites are called either way; this only decides whether 03
+# scores them. Two male samples agree on het-vs-hom at every chrX site,
+# related or not, so they are out of the scores unless asked for.
+INCLUDE_SEX_CHROM=FALSE
 WITH_CALL=0
 # =========================================================================
 
@@ -126,8 +136,9 @@ while [[ $# -gt 0 ]]; do
     --allow-empty-seq-samples) ALLOW_EMPTY_SEQ=TRUE; shift ;;
     --allow-empty-array-samples) ALLOW_EMPTY_ARR=TRUE; shift ;;
     --gzip-out)         GZIP_OUT=TRUE; shift ;;
+    --include-sex-chrom) INCLUDE_SEX_CHROM=TRUE; shift ;;
     --array-vs-array)   ARRAY_VS_ARRAY=TRUE; shift ;;
-    -h|--help)          sed -n '2,59p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help)          sed -n '2,65p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -228,6 +239,7 @@ Rscript scripts/03-compare-vcfs.R \
   --min_depth "$MIN_DEPTH" \
   --concordance_at "$CONCORDANCE_AT" \
   --gzip_out "$GZIP_OUT" \
+  --include_sex_chrom "$INCLUDE_SEX_CHROM" \
   --allow_empty_seq_samples "$ALLOW_EMPTY_SEQ" \
   --allow_empty_array_samples "$ALLOW_EMPTY_ARR" \
   --array_vs_array "$ARRAY_VS_ARRAY" \

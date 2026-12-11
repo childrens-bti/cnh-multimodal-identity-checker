@@ -8,8 +8,11 @@ downstream analyses.
 
 Illumina methylation arrays carry a small panel of `rs` probes that genotype
 common SNPs instead of measuring methylation: 65 on 450k, 59 on EPICv1 and 65
-on EPICv2, of which 57 are shared. Those genotypes are the array's fingerprint
-of the donor. The pipeline calls the same sites out of the sequencing data,
+on EPICv2, of which 57 are shared. Eight of them (six on EPICv1) are on chrX,
+and those are called but not scored — see *chrX is counted, not scored* — so
+the panel a pair is actually judged on is 57 sites on 450k, 53 on EPICv1 and
+57 on EPICv2, 51 of them shared by all three. Those genotypes are the array's
+fingerprint of the donor. The pipeline calls the same sites out of the sequencing data,
 puts both sides on GRCh38 as VCFs, and compares them genotype by genotype.
 
 Two numbers come out of each comparison:
@@ -466,10 +469,11 @@ this site*. Neither is ever filled in; both simply drop out of the pair.
 
 **2. The site universe is the array panel**, not the subset the sequencing
 VCFs happened to cover: the sites the arrays called, intersected with
-`panel/array_rs_sites.bed`. Intersecting with the sequencing side as well
-would make every number in the table depend on which other VCFs were sitting
-in the directory — remove one and a site could leave the universe, changing
-`n_sites` and `concordance` for pairs that had nothing to do with it.
+`panel/array_rs_sites.bed`, less the chrX sites. Intersecting with the
+sequencing side as well would make every number in the table depend on which
+other VCFs were sitting in the directory — remove one and a site could leave
+the universe, changing `n_sites` and `concordance` for pairs that had nothing
+to do with it.
 
 **3. Alleles are reconciled rather than assumed.** `02` names the array's
 `REF`/`ALT` from the sequencing cohort by majority vote, which leaves a
@@ -509,6 +513,7 @@ the sites where both sides carry a dosage:
 | `n_identical` | of the oriented sites, how many agree on the dosage exactly — the count behind `concordance` |
 | `concordance` | the fraction of the **oriented** sites where the dosages are exactly equal; `NA` where a pair shares no oriented site |
 | `n_opposite_hom` | of the oriented sites, how many have one side at dosage 0 and the other at 2 — the two samples sharing **no allele at all**. Reported, never judged on; see below |
+| `array_chrx_het` / `seq_chrx_het` | each side's heterozygote count over the chrX sites it called, beside `array_chrx_sites` / `seq_chrx_sites`. A sex check, outside the scores entirely — see *chrX is counted, not scored* |
 
 That is the whole of the arithmetic. The only difference between the two
 scores is what they compare and over how many sites: `het_agree` collapses
@@ -516,6 +521,49 @@ each genotype to het-or-hom, which the array's homozygote labelling cannot
 change, and uses every shared site; `concordance` compares 0/1/2 as they
 stand, so it is restricted to the sites whose orientation was settled, where
 that comparison means something.
+
+#### chrX is counted, not scored
+
+Eight of the 65 panel sites are on chrX (six of the 59 on EPICv1), and a chrX
+site is not the same evidence as an autosomal one. A male carries one X, so
+he is homozygous at every one of them — on the array and in the sequencing
+data alike — and **any two males therefore agree on het-vs-hom at all of
+them, same donor or not**. Measured on the committed array genotypes, over
+the 2,010 unrelated array-vs-array pairs:
+
+| Unrelated pairs | mean `het_agree` over the chrX sites | max `het_agree`, all sites → autosomes only |
+| --- | --- | --- |
+| male–male (378) | **1.000** | 0.746 → **0.717** |
+| female–female (625) | 0.498 | 0.726 → 0.744 |
+| female–male (1,007) | 0.518 | 0.729 → 0.726 |
+
+Sex is inferred from each array's own chrX hets (28 of the 64 arrays have
+none), and "unrelated" is every pair scoring below `--match_at` on the
+autosomes. So the 0.746 ceiling for unrelated pairs was a male–male pair
+lifted by chrX, and male–male pairs agree at **every** chrX site; on the
+autosomes alone those pairs stop at 0.717, and the ceiling across all
+unrelated pairs is 0.744, set by a female–female pair that chrX was not
+helping. No call in the committed
+run turns on it — everything stayed below 0.8 either way — but it makes a
+score depend on the sex of the two samples and narrows the margin exactly
+where the panel is thinnest. Male chrX also carries half the depth, so it
+fails `--min-depth` more often, and a tumour that has lost an X reads male at
+these sites.
+
+`03` therefore leaves chrX and chrY out of `n_sites`, `het_agree`,
+`concordance` and `n_opposite_hom`. `--include-sex-chrom` puts them back for
+anyone who wants to look.
+
+The sites are still called by `01`, and still reported: every row carries
+`array_chrx_het` / `array_chrx_sites` and `seq_chrx_het` / `seq_chrx_sites`
+(`chrx_het_1` / `chrx_het_2` in the array-vs-array table) — each sample's
+heterozygote count over the chrX sites it called. That is a **sex check, not
+an identity one**: no hets over a reasonable number of called chrX sites
+means male, or a sample that has lost an X. Two samples disagreeing there are
+worth a second look, but X loss is common in tumours and this cohort is
+mostly tumours, so nothing is judged on it. The haploid-to-dosage handling in
+`vcf-genotypes.R` is what makes the count readable for male samples called
+with a ploidy file.
 
 #### The blind spot, and `n_opposite_hom`
 
@@ -526,8 +574,10 @@ where one sample is dosage 0 and the other is dosage 2 — homozygous for
 asks. Genetically it is the opposite: for one person an opposite homozygote
 cannot happen, barring LOH, a CNV or a genotyping error, which makes it the
 strongest single piece of evidence *against* identity. `het_agree` is blind to
-it by construction, and that blindness is why unrelated samples climb to 0.746
-rather than stopping somewhere lower.
+it by construction, and that blindness is why unrelated samples climb to
+around 0.72 on the autosomes rather than stopping somewhere lower. (The
+0.746 those pairs used to reach was that blindness plus chrX; see *chrX is
+counted, not scored*.)
 
 The blindness is deliberate — it is the same property that makes `het_agree`
 immune to the array's arbitrary homozygote labelling, which is what lets the
@@ -609,6 +659,7 @@ failed script. Then rerun, or pass `--allow-empty-seq-samples` /
 | `--allow-empty-array-samples` | The same, for an array sample whose genotypes were all masked |
 | `--with-call` | Recall every CRAM even if a VCF exists. Needed when a VCF predates the current sites BED — a stale *VCF* is not detected automatically |
 | `--array-vs-array` | Also compare the methylation arrays against each other, which is how a duplicate or relabelled array sample shows up |
+| `--include-sex-chrom` | Score the chrX/chrY sites too. Off by default: two male samples agree on het-vs-hom at every chrX site whether or not they are the same donor. The sites are called either way and reported as the `chrx_het` columns |
 | `--gzip-out` | Write the three output tables gzipped, `.gz` appended to each path. Off by default so an ordinary run stays plain TSV; a cohort of thousands on each side is millions of pairs and around a gigabyte of table |
 | `--probe-chemistry FILE` | Where the probe chemistry table lives (default `panel/array_rs_probe_chemistry.tsv`). `00` refuses to start without it |
 | `--sites-bed FILE` | The rs sites to call and compare (default `panel/array_rs_sites.bed`) |
@@ -771,8 +822,8 @@ row would not say which of them won.
 
 Each row carries both bioassay ids, what each sample is (`Methylation
 EPICv2`, `WGS`, `WXS`, `RNA-Seq`), the shared site count, `het_agree`,
-`n_sites_oriented`, `n_identical`, `concordance`, `n_opposite_hom`, and a
-call.
+`n_sites_oriented`, `n_identical`, `concordance`, `n_opposite_hom`, the chrX
+het counts, and a call.
 
 Rows are grouped by array sample with the strongest hit first, and `rank`
 says where a pair sits within its group:
