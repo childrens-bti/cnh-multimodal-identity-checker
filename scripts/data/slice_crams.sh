@@ -165,8 +165,15 @@ slice_one () {
       samtools index /work/out.cram
     '
 
-  mv "${tmp}/out.cram" "$out"
+  # Both files or neither. samtools dying part way leaves a truncated
+  # out.cram behind, and moving that into place published a CRAM with no
+  # index that the rest of the pipeline would read as a whole sample. The
+  # index goes first, so nothing ever sees a slice without one.
+  [[ -s "${tmp}/out.cram" && -s "${tmp}/out.cram.crai" ]] || {
+    echo "!! ${ba}: slicing produced no complete CRAM+index, nothing moved" >&2
+    return 1; }
   mv "${tmp}/out.cram.crai" "${out}.crai"
+  mv "${tmp}/out.cram" "$out"
   printf '    %s  %s  %s reads\n' "$ba" \
     "$(du -h "$out" | cut -f1)" \
     "$(docker run --rm --platform linux/amd64 -v "${REPO}/data:/ref:ro" \
@@ -177,12 +184,36 @@ export -f slice_one
 export DEST PROFILE IMAGE REF_NAME REPO BED
 
 echo
-printf '%s' "$plan" | xargs -P "$JOBS" -I{} bash -c 'IFS=$'"'"'\t'"'"' read -r ba cram size crai crai_size src <<<"{}"; slice_one "$ba" "$cram" "$src"'
+# set -euo pipefail inside the child: xargs starts a fresh shell, which does
+# NOT inherit it, so a failed aws or docker step used to be stepped over and
+# slice_one carried on to the mv. A sample that failed to slice was then
+# simply absent from the final table, with the script exiting 0.
+#
+# xargs returns 123 if any child failed. That is caught rather than left to
+# set -e, so the failures can be named before the script exits non-zero.
+slice_status=0
+printf '%s' "$plan" | xargs -P "$JOBS" -I{} bash -c '
+  set -euo pipefail
+  IFS=$'"'"'\t'"'"' read -r ba cram size crai crai_size src <<<"{}"
+  slice_one "$ba" "$cram" "$src"' || slice_status=$?
+
+if [[ $slice_status -ne 0 ]]; then
+  echo
+  echo "!! at least one slice FAILED (xargs exit ${slice_status}). The listing"
+  echo "   below says which bioassays have a slice; the rest were not written."
+  echo "   A missing slice is a sample that never reaches the comparison, so"
+  echo "   rerun before reading the results -- slicing is resumable, a slice"
+  echo "   already present is skipped."
+fi
 
 echo
 echo "slices in ${DEST}:"
 du -sh "$DEST"
-ls -1 "${DEST}"/*.cram 2>/dev/null | while read -r f; do
+# || true: an empty DEST is a result to report, not a reason to exit here --
+# the exit status below is the one that says whether the slicing worked.
+ls -1 "${DEST}"/*.cram 2>/dev/null | { while read -r f; do
   printf '  %-62s %8s %s\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)" \
     "$([[ -s "${f}.crai" ]] && echo "indexed" || echo "NO INDEX")"
-done
+done; } || true
+
+exit $slice_status

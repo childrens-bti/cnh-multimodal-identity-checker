@@ -38,13 +38,29 @@ S3_CRAM_PREFIXES=(
 s3_cram_plan () {
   local profile="$1" require_index="$2" filter_file="$3"; shift 3
   local listing; listing="$(mktemp)"
-  local src
+  local err; err="$(mktemp)"
+  local src out status
   for src in "$@"; do
     echo "    listing ${src}/" >&2
-    # A prefix holding nothing is a normal result here, not a failure.
-    { aws s3 ls "${src}/" --profile "$profile" 2>/dev/null || true; } |
+    # A prefix holding nothing is a normal result here, and aws reports it as
+    # a non-zero exit with nothing on stderr. An expired token or a denied
+    # bucket is NOT: discarding those turned "I could not look" into "there
+    # is nothing here", and the search then settled on an older CRAM from a
+    # prefix it could read -- the superseded alignment this function exists
+    # to avoid. Only the empty-listing case is tolerated.
+    out="$(aws s3 ls "${src}/" --profile "$profile" 2>"$err")" && status=0 || status=$?
+    if [[ $status -ne 0 && -s "$err" ]]; then
+      echo "aws s3 ls ${src}/ failed (exit ${status}):" >&2
+      sed 's/^/      /' "$err" >&2
+      echo "    Refusing to continue: a prefix that cannot be listed is not a" >&2
+      echo "    prefix that is empty, and the newest CRAM may be in it." >&2
+      rm -f "$listing" "$err"
+      return 1
+    fi
+    printf '%s\n' "$out" |
       awk -v src="$src" 'NF >= 4 {print $1"\t"$2"\t"$3"\t"$4"\t"src}' >> "$listing"
   done
+  rm -f "$err"
 
   awk -F'\t' -v require_index="$require_index" -v filter_file="$filter_file" '
     BEGIN {
@@ -65,7 +81,9 @@ s3_cram_plan () {
       # scores 0 and so sorts below any that is stamped, falling back to
       # LastModified against other unstamped objects.
       stamp = 0
-      if (match(name, /_(19|20)[0-9]{6}([^0-9]|$)/))
+      # The six digits are written out rather than as {6}: mawk, which is
+      # /usr/bin/awk on stock Ubuntu, panics on an interval expression.
+      if (match(name, /_(19|20)[0-9][0-9][0-9][0-9][0-9][0-9]([^0-9]|$)/))
         stamp = substr(name, RSTART + 1, 8) + 0
       rank = sprintf("%08d %s %s", stamp, $1, $2)
       cand[ba, ++n[ba]] = rank "\t" name "\t" $3 "\t" $5
