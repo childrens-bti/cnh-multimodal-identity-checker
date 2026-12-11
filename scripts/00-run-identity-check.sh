@@ -45,7 +45,7 @@
 #       [--snp-dir DIR] [--prefix P] [--vcf-dir DIR] [--out-dir DIR]
 #       [--sites-bed BED] [--probe-chemistry TSV] [--ref FA]
 #       [--seq-manifest TSV] [--with-call] [--array-vs-array] [--min-depth N]
-#       [--concordance-at F]
+#       [--concordance-at F] [--gzip-out]
 #       [--allow-empty-seq-samples] [--allow-empty-array-samples]
 #
 # --cram-dir and --prefix may each be repeated, which is how two cohorts are
@@ -101,6 +101,10 @@ MIN_DEPTH=6
 CONCORDANCE_AT=0.8
 ALLOW_EMPTY_SEQ=FALSE
 ALLOW_EMPTY_ARR=FALSE
+# Off by default, so an ordinary run and the committed outputs stay plain TSV.
+# A cohort of thousands on each side is millions of pairs and about a
+# gigabyte of table; that is when to turn it on.
+GZIP_OUT=FALSE
 WITH_CALL=0
 # =========================================================================
 
@@ -121,8 +125,9 @@ while [[ $# -gt 0 ]]; do
     --concordance-at)   CONCORDANCE_AT="$2"; shift 2 ;;
     --allow-empty-seq-samples) ALLOW_EMPTY_SEQ=TRUE; shift ;;
     --allow-empty-array-samples) ALLOW_EMPTY_ARR=TRUE; shift ;;
+    --gzip-out)         GZIP_OUT=TRUE; shift ;;
     --array-vs-array)   ARRAY_VS_ARRAY=TRUE; shift ;;
-    -h|--help)          sed -n '2,58p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help)          sed -n '2,59p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -222,6 +227,7 @@ Rscript scripts/03-compare-vcfs.R \
   --opposite_hom_out "$OPP_HOM_TSV" \
   --min_depth "$MIN_DEPTH" \
   --concordance_at "$CONCORDANCE_AT" \
+  --gzip_out "$GZIP_OUT" \
   --allow_empty_seq_samples "$ALLOW_EMPTY_SEQ" \
   --allow_empty_array_samples "$ALLOW_EMPTY_ARR" \
   --array_vs_array "$ARRAY_VS_ARRAY" \

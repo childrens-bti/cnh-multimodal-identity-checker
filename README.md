@@ -506,6 +506,7 @@ the sites where both sides carry a dosage:
 | `n_sites` | how many sites both samples called |
 | `het_agree` | the fraction of those sites where the two sides agree on heterozygous vs homozygous |
 | `n_sites_oriented` | of those sites, how many `02` could orient — equal to `n_sites` in practice, because `02` writes an unoriented site as `./.` and it never reaches this count |
+| `n_identical` | of the oriented sites, how many agree on the dosage exactly — the count behind `concordance` |
 | `concordance` | the fraction of the **oriented** sites where the dosages are exactly equal; `NA` where a pair shares no oriented site |
 | `n_opposite_hom` | of the oriented sites, how many have one side at dosage 0 and the other at 2 — the two samples sharing **no allele at all**. Reported, never judged on; see below |
 
@@ -608,6 +609,7 @@ failed script. Then rerun, or pass `--allow-empty-seq-samples` /
 | `--allow-empty-array-samples` | The same, for an array sample whose genotypes were all masked |
 | `--with-call` | Recall every CRAM even if a VCF exists. Needed when a VCF predates the current sites BED — a stale *VCF* is not detected automatically |
 | `--array-vs-array` | Also compare the methylation arrays against each other, which is how a duplicate or relabelled array sample shows up |
+| `--gzip-out` | Write the three output tables gzipped, `.gz` appended to each path. Off by default so an ordinary run stays plain TSV; a cohort of thousands on each side is millions of pairs and around a gigabyte of table |
 | `--probe-chemistry FILE` | Where the probe chemistry table lives (default `panel/array_rs_probe_chemistry.tsv`). `00` refuses to start without it |
 | `--sites-bed FILE` | The rs sites to call and compare (default `panel/array_rs_sites.bed`) |
 | `--cram FILE` | Call one CRAM instead of everything in `data/cram` |
@@ -722,6 +724,35 @@ scripts/00-run-identity-check.sh \
   --array-vs-array
 ```
 
+### Large cohorts
+
+Nothing here is specific to a cohort of a few dozen, but two things change
+shape at a few thousand samples a side — millions of pairs rather than
+thousands.
+
+**Scoring** is a few matrix products over the sites, not a loop over pairs,
+so the pair table is built once rather than copied per pair: about a second
+at five million pairs. There is nothing to turn on.
+
+**Reading the sequencing side** starts `bcftools` once per VCF, which is the
+slow part when there are thousands of files. `03` already handles a
+multi-sample VCF, so merging them at the end of the calling step is the
+cheaper shape:
+
+```
+for v in vcfs/*.vcf; do bgzip -f "$v" && bcftools index -f "$v.gz"; done
+bcftools merge -m none -Oz -o array-sites.vcf.gz vcfs/*.vcf.gz
+bcftools index array-sites.vcf.gz
+```
+
+With thousands of files, pass them in through a list — `bcftools merge -l
+files.txt ...` — rather than on the command line, which has a length limit.
+Each sample keeps its own column, and `03` reports it as `file:sample`, so
+`seq_sample` still names exactly one sample per row.
+
+**The output tables** are around a gigabyte of TSV at that size. `--gzip-out`
+writes all three gzipped; it is off by default so ordinary runs stay plain.
+
 ### Reading the output
 
 `identity_all_matches.tsv` is the whole array-vs-sequencing answer, in one
@@ -740,7 +771,8 @@ row would not say which of them won.
 
 Each row carries both bioassay ids, what each sample is (`Methylation
 EPICv2`, `WGS`, `WXS`, `RNA-Seq`), the shared site count, `het_agree`,
-`n_sites_oriented`, `concordance`, `n_opposite_hom`, and a call.
+`n_sites_oriented`, `n_identical`, `concordance`, `n_opposite_hom`, and a
+call.
 
 Rows are grouped by array sample with the strongest hit first, and `rank`
 says where a pair sits within its group:

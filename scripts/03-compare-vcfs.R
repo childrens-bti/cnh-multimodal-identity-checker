@@ -16,6 +16,8 @@
 #   n_sites_oriented  of those sites, how many 02 could orient. Equal to
 #                     n_sites in practice: 02 writes an unoriented site as
 #                     ./., so no such site ever reaches this count.
+#   n_identical       of the oriented sites, how many agree on the dosage
+#                     exactly -- the count behind concordance
 #   concordance       exact dosage agreement over the oriented sites only.
 #                     Corroboration, not a decision metric: at a site whose
 #                     orientation 02 could not settle, which homozygote is
@@ -106,7 +108,12 @@ option_list <- list(
               Default FALSE"),
   make_option("--allow_empty_array_samples", type = "logical", default = FALSE,
               help = "The same, for an array sample whose genotypes were all
-              masked. Default FALSE")
+              masked. Default FALSE"),
+  make_option("--gzip_out", type = "logical", default = FALSE,
+              help = "Write the output tables gzipped, appending .gz to each
+              path. A cohort of a few thousand samples on each side is
+              millions of pairs, around a gigabyte of TSV; a small run does
+              not need it, so it is off by default. Default FALSE")
 )
 opt <- parse_args(OptionParser(option_list = option_list))
 
@@ -123,6 +130,25 @@ if (is.null(opt$opposite_hom_out)) {
 for (d in unique(dirname(c(opt$all_matches_out, opt$array_pairs_out,
                            opt$opposite_hom_out)))) {
   dir.create(d, showWarnings = FALSE, recursive = TRUE)
+}
+
+# One writer for all three tables, so --gzip_out cannot apply to some of them
+# and not others. The .gz is appended to the path given rather than demanded
+# in it, so the same command writes either form. na = "NA" is kept from the
+# opposite-hom table: a cross-platform pair has no flip on the sequencing
+# side, and a blank there would read as a value rather than as its absence.
+write_tsv_out <- function(df, path) {
+  if (isTRUE(opt$gzip_out)) {
+    path <- paste0(sub("\\.gz$", "", path), ".gz")
+    con <- gzfile(path, "w")
+    on.exit(close(con))
+    write.table(df, con, sep = "\t", quote = FALSE, row.names = FALSE,
+                na = "NA")
+  } else {
+    write.table(df, path, sep = "\t", quote = FALSE, row.names = FALSE,
+                na = "NA")
+  }
+  invisible(path)
 }
 
 # ---- 1. both sides -----------------------------------------------------
@@ -379,32 +405,64 @@ message("==> 3/3  comparing")
 # concordance equal to het_agree, with no opposite homozygotes), which is
 # what makes those pairs a test of the orientation rather than a free pass.
 pairwise <- function(X, Y, x_oriented = NULL) {
-  out <- expand.grid(x = colnames(X), y = colnames(Y), stringsAsFactors = FALSE)
-  out$n_sites <- out$n_sites_oriented <- out$n_opposite_hom <- NA_integer_
-  out$concordance <- out$het_agree <- NA_real_
-  for (k in seq_len(nrow(out))) {
-    a <- X[, out$x[k]]; b <- Y[, out$y[k]]
-    ok <- !is.na(a) & !is.na(b)
-    ok_or <- if (is.null(x_oriented)) ok else ok & x_oriented[, out$x[k]]
-    out$n_sites[k] <- sum(ok)
-    out$n_sites_oriented[k] <- sum(ok_or)
-    if (sum(ok)) {
-      out$het_agree[k] <- mean((a[ok] == 1) == (b[ok] == 1))
-    }
-    if (sum(ok_or)) {
-      out$concordance[k] <- mean(a[ok_or] == b[ok_or])
-      # Dosage 0 against dosage 2: the two samples share no allele at all.
-      # For one person that cannot happen -- barring LOH, a CNV or a
-      # genotyping error -- which makes it the strongest single piece of
-      # evidence against identity, and het_agree is blind to it by
-      # construction: collapsing to het-vs-hom scores 0 against 2 as
-      # agreement. It is reported, not judged on. A wrong FLIP at a site
-      # inverts every array sample there and manufactures exactly this
-      # signal, so a MATCH carrying a few of these is as likely to be an
-      # orientation bug as a bad call, and both are worth seeing.
-      out$n_opposite_hom[k] <- sum(abs(a[ok_or] - b[ok_or]) == 2L)
-    }
+  # Every number below is a count over sites, so all pairs come out of a few
+  # matrix products over sites x samples 0/1 indicator matrices rather than a
+  # loop over pairs: entry [i, j] of crossprod(P, Q) is sum(P[, i] * Q[, j]),
+  # which is exactly what the per-pair loop summed. The loop also assigned
+  # into a data frame one cell at a time, so each assignment could copy a
+  # whole column and the cost per pair grew with the table -- about 14 hours
+  # at five million pairs, against seconds here. Same inputs, same columns,
+  # same order.
+  #
+  # No mask (array against array) means every shared site counts, which is
+  # what a mask of "called in X" comes to.
+  if (is.null(x_oriented)) x_oriented <- !is.na(X)
+
+  # Sites where the genotype is g and the mask allows it. NA is not a
+  # genotype, so it contributes nothing to any count.
+  is_g <- function(M, g, mask = TRUE) {
+    m <- (M == g) & mask
+    m[is.na(m)] <- FALSE
+    m + 0                                 # numeric: crossprod takes no logical
   }
+
+  px <- (!is.na(X)) + 0                   # site called in X
+  py <- (!is.na(Y)) + 0                   # site called in Y
+  hx <- is_g(X, 1)                        # het in X
+  hy <- is_g(Y, 1)                        # het in Y
+
+  n_sites <- crossprod(px, py)            # sites the pair both called
+  # het_agree's numerator: (a == 1) == (b == 1) over the shared sites, i.e.
+  # both het, or both hom whichever homozygote each is.
+  n_hh    <- crossprod(hx, hy) + crossprod(px - hx, py - hy)
+  n_or    <- crossprod(px * x_oriented, py)   # of those, the oriented ones
+
+  gx <- lapply(0:2, function(g) is_g(X, g, x_oriented))
+  gy <- lapply(0:2, function(g) is_g(Y, g))
+  n_ident <- crossprod(gx[[1]], gy[[1]]) +    # 0 vs 0
+             crossprod(gx[[2]], gy[[2]]) +    # 1 vs 1
+             crossprod(gx[[3]], gy[[3]])      # 2 vs 2
+  # Dosage 0 against dosage 2: the two samples share no allele at all. For one
+  # person that cannot happen -- barring LOH, a CNV or a genotyping error --
+  # which makes it the strongest single piece of evidence against identity,
+  # and het_agree is blind to it by construction: collapsing to het-vs-hom
+  # scores 0 against 2 as agreement. It is reported, not judged on. A wrong
+  # FLIP at a site inverts every array sample there and manufactures exactly
+  # this signal, so a MATCH carrying a few of these is as likely to be an
+  # orientation bug as a bad call, and both are worth seeing.
+  n_opp   <- crossprod(gx[[1]], gy[[3]]) + crossprod(gx[[3]], gy[[1]])
+
+  # expand.grid varies x fastest, which is the column-major order of an
+  # (ncol(X) x ncol(Y)) matrix, so each matrix flattens straight into a
+  # column. ifelse() on a matrix returns a matrix, which a data frame would
+  # take as several columns, hence the c() / as.integer() around each one.
+  out <- expand.grid(x = colnames(X), y = colnames(Y), stringsAsFactors = FALSE)
+  out$n_sites          <- as.integer(n_sites)
+  out$n_sites_oriented <- as.integer(n_or)
+  out$het_agree        <- c(ifelse(n_sites > 0, n_hh / n_sites, NA_real_))
+  out$n_identical      <- as.integer(ifelse(n_or > 0, n_ident, NA))
+  out$concordance      <- c(ifelse(n_or > 0, n_ident / n_or, NA_real_))
+  out$n_opposite_hom   <- as.integer(ifelse(n_or > 0, n_opp, NA))
   # Ranked on the metric the call is made on. Ranking on one and judging on
   # the other lets a pair with the higher concordance be reported while a
   # different pair holds the higher het_agree -- i.e. the summary names the
@@ -503,6 +561,7 @@ res <- data.frame(
   n_sites        = res$n_sites,
   het_agree      = round(res$het_agree, 4),
   n_sites_oriented = res$n_sites_oriented,
+  n_identical    = res$n_identical,
   concordance    = round(res$concordance, 4),
   n_opposite_hom = res$n_opposite_hom,
   .vcf_key       = res$vcf,
@@ -567,10 +626,9 @@ res <- res[order(res$array_bioassay, res$rank), ]
 rownames(res) <- NULL
 res <- res[, c("array_bioassay", "array_assay", "seq_bioassay", "seq_sample",
                "seq_vcf", "seq_assay", "n_sites", "het_agree",
-               "n_sites_oriented", "concordance", "n_opposite_hom",
-               "rank", "margin", "call")]
-write.table(res, opt$all_matches_out,
-            sep = "\t", quote = FALSE, row.names = FALSE)
+               "n_sites_oriented", "n_identical", "concordance",
+               "n_opposite_hom", "rank", "margin", "call")]
+all_matches_path <- write_tsv_out(res, opt$all_matches_out)
 
 # Every row is accounted for in these counts: they have to add up to the
 # number of pairs written, or something has been dropped on the way.
@@ -581,7 +639,7 @@ tally <- function(x) {
           sum(x %in% "no_overlap"))
 }
 top <- res[res$rank == 1L, , drop = FALSE]
-cat(sprintf("==> %d array x sequencing pairs -> %s\n", nrow(res), opt$all_matches_out))
+cat(sprintf("==> %d array x sequencing pairs -> %s\n", nrow(res), all_matches_path))
 cat(sprintf("    every pair:            %s\n", tally(res$call)))
 cat(sprintf("    rank 1, one per array: %s\n", tally(top$call)))
 cat(sprintf("    (%d array samples; MATCH needs het_agree >= %s AND concordance >= %s, on at least %d shared sites)\n",
@@ -616,6 +674,7 @@ if (isTRUE(opt$array_vs_array)) {
       array_assay_2    = unname(array_assay[ap$y]),
       n_sites          = ap$n_sites,
       het_agree        = round(ap$het_agree, 4),
+      n_identical      = ap$n_identical,
       concordance      = round(ap$concordance, 4),
       n_opposite_hom   = ap$n_opposite_hom,
       stringsAsFactors = FALSE)
@@ -633,11 +692,10 @@ if (isTRUE(opt$array_vs_array)) {
       A, A, NULL, "array_vs_array")
     ap <- ap[order(-ap$het_agree, -ap$n_sites), ]
     rownames(ap) <- NULL
-    write.table(ap, opt$array_pairs_out,
-                sep = "\t", quote = FALSE, row.names = FALSE)
+    array_pairs_path <- write_tsv_out(ap, opt$array_pairs_out)
     hits <- ap[ap$call %in% c("MATCH", "TENTATIVE_MATCH"), , drop = FALSE]
     cat(sprintf("==> %d array pairs compared, %d MATCH or TENTATIVE_MATCH -> %s\n",
-                nrow(ap), nrow(hits), opt$array_pairs_out))
+                nrow(ap), nrow(hits), array_pairs_path))
     if (nrow(hits)) {
       cat("    two array samples calling MATCH are the same donor: a duplicate,\n")
       cat("    a relabel, or two samples genuinely taken from one person.\n")
@@ -671,12 +729,11 @@ opp <- opp %>%
          n_probe, dose_x, dose_y,
          beta_x = beta, detp_x = detp, beta_y, detp_y) %>%
   arrange(comparison, x_sample, y_sample, chrom, pos)
-write.table(opp, opt$opposite_hom_out, sep = "\t", quote = FALSE,
-            row.names = FALSE, na = "NA")
+opp_path <- write_tsv_out(opp, opt$opposite_hom_out)
 if (nrow(opp)) {
   cat(sprintf("\n==> %d opposite-homozygote site(s) inside %d matched pair(s) -> %s\n",
               nrow(opp), nrow(distinct(opp, comparison, x_sample, y_sample)),
-              opt$opposite_hom_out))
+              opp_path))
   cat("    A matched pair sharing NO allele at a site is LOH, a bad probe, or\n")
   cat("    a FLIP derived the wrong way round. Group by rsid and array_type:\n")
   cat("    a site recurring across unrelated matched pairs is the panel's\n")
@@ -686,7 +743,7 @@ if (nrow(opp)) {
     row.names = FALSE)
 } else {
   cat(sprintf("\n==> no opposite-homozygote sites in any matched pair -> %s (header only)\n",
-              opt$opposite_hom_out))
+              opp_path))
 }
 
 cat("\n==> best match per array sample (rank 1 of each group)\n")
