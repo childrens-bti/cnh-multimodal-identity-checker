@@ -7,10 +7,12 @@ via the `methyl-snp-genotypes` work in
 are compared against genotypes from sequencing data, so mislabeled or swapped
 samples are caught before they reach downstream analyses.
 
-The docker image carries both sides of that comparison: `somalier`,
-`NGSCheckMate`, `bcftools`/`samtools` for the sequencing side, and R with
-`minfi`, the 450k/EPIC/EPICv2 manifests, `arrow` and `tidyverse` for the
-methylation side.
+The docker image carries both sides of that comparison: `bcftools`/`samtools`
+for calling identity-SNP genotypes off the sequencing data, and R with `minfi`,
+the 450k/EPIC/EPICv2 manifests, `arrow` and `tidyverse` for the methylation
+side. The genotype comparison itself is done in R (`SNPRelate`, `omicsPrint`,
+`ewastools`); dedicated concordance tools -- `somalier`, `NGSCheckMate` and
+`bcftools gtcheck` -- are out of scope.
 
 ## To reproduce the code in this repository:
 
@@ -42,9 +44,7 @@ RStudio Server will be available at `localhost:8787`, or at your EC2 IP if runni
 
 | Tool | Version | Notes |
 | --- | --- | --- |
-| `somalier` | 0.3.7 | needs a sites VCF and matching reference FASTA, mounted at runtime |
-| `ncm`, `ncm_fastq`, `ncm_vaf` | NGSCheckMate v1.0.1 | wrappers around `ncm.py`, `ncm_fastq.py` and `vaf_ncm.py`; SNP panels are at `$NCM_SNP_DIR`. For BAM input, set `NCM_REF` to the reference FASTA |
-| `bcftools`, `samtools`, `bgzip`, `tabix` | 1.25 | |
+| `bcftools`, `samtools`, `bgzip`, `tabix` | 1.25 | installed under `/opt/htslib`, first on `PATH`; built with libcurl, so CRAMs and references can be read straight off a bucket |
 
 ### Below is the level one directory structure listing the analyses and data files used in this repository
 
