@@ -894,6 +894,16 @@ on the array side, and 0.8 sits inside it with room either way. Every one of
 the 46 carries `n_opposite_hom = 0` and `concordance` equal to `het_agree`,
 which is what makes requiring the second score cost nothing.
 
+**Both sets of figures above are from the committed tables, which were
+scored with chrX still counted.** Rescoring the same inputs with the current
+default — chrX left out, see *chrX is counted, not scored* — changes no call
+anywhere: the same 46 array-vs-sequencing pairs and the same 6 array pairs
+match, over 49–57 sites rather than 56–65. The numbers move as you would
+expect once the easy agreement is gone: matched pairs run 0.887–1.000
+instead of 0.898–1.000, and the highest non-matching pair sits at 0.737
+instead of 0.729. 0.8 is still clear of both by about 0.15. The committed
+tables themselves have not been regenerated.
+
 Two things that were open in earlier runs are closed by this: 450k and
 EPICv1, which previously had no matched sequencing at all, now each have
 array-vs-WGS matches, so orientation is checked against ground truth on all
