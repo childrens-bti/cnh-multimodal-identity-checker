@@ -14,7 +14,7 @@
 # samtools and R. This script does not wrap itself in docker.
 #
 # A CRAM whose VCF is already in --vcf-dir is skipped unless --with-call is
-# given. Add a CRAM to data/cram (see scripts/data/fetch_crams.sh) and it is
+# given. Add a CRAM to data/cram (see scripts/data/get_crams.sh) and it is
 # picked up on the next run.
 #
 # Beta extraction is NOT done here. It comes from the OpenPedCan

@@ -319,23 +319,49 @@ Not in that prefix: the CRAMs, for the reason above.
 
 These come from the private harmonised bucket.
 
-`scripts/data/fetch_crams.sh` downloads the CRAMs and, where S3 has one, the
-`.crai` beside it. It needs a valid SSO session (`aws sso login --profile
-cnh-sso`) but no other tooling, so it runs outside the container — on a
-**Linux host such as the EC2 instance**, not on macOS. It uses GNU `stat -c`
-and `df --block-size`, which the BSD versions shipped with macOS do not
-accept, so it stops there even under `--dry-run`; it checks for them up front
-and says so rather than failing part way through a download.
+`scripts/data/get_crams.sh` is the only script for this. It resolves the
+newest CRAM for each bioassay and then takes one of two routes, decided by
+whether S3 has a `.crai` beside that object:
+
+| In S3 | Route | Cost |
+|---|---|---|
+| `.crai` present | **slice in place** through a presigned URL — only the reads over the panel sites come down | a few hundred KB |
+| no `.crai` | **download whole, then index locally** — slicing seeks through the index, so without one there is no way to read just the panel sites | 40–58 GB |
+
+Slicing is the normal case and whole downloads are the exception, not the
+other way round. Either way the result is an indexed CRAM in `--dest`, and a
+slice is an ordinary CRAM to the rest of the pipeline, so `00` reads both
+from one `--cram-dir`.
+
+It needs a valid SSO session (`aws sso login --profile cnh-sso`) and
+`docker`, and runs **outside** the container on a **Linux host such as the
+EC2 instance**, not on macOS: it uses GNU `stat -c` and `df --block-size`,
+which the BSD versions shipped with macOS do not accept, so it stops there
+even under `--dry-run`. It checks for them up front rather than failing part
+way through a download. The host side does the S3 calls, because htslib
+cannot read the SSO credential cache; the `samtools` work — slicing and
+indexing both — runs in the project container, which the script starts
+itself.
 
 ```
-bash scripts/data/fetch_crams.sh --dry-run    # resolve and show sizes, download nothing
-bash scripts/data/fetch_crams.sh              # fetch
+bash scripts/data/get_crams.sh --dry-run    # resolve, show the route per sample, transfer nothing
+bash scripts/data/get_crams.sh              # slice or download into data/cram
 ```
 
-The default sample set is listed at the top of the script; `--bioassay
-BA_XXXXXXXX` (repeatable) replaces it, and `--dest DIR` moves the destination
-from `data/cram`. Anything already complete on disk is skipped, so
-re-running is cheap.
+With no arguments every bioassay found under the prefixes is taken.
+`--bioassay BA_XXXXXXXX` (repeatable) and `--manifest FILE` (a TSV with a
+`Bioassay_ID` column) narrow that, and may be combined. `--dest DIR` moves
+the destination from `data/cram`, which is also where `00` looks by default, `--bed` names the sites, `--prefix`
+(repeatable) replaces the prefix list, and `--jobs` sets how many slices run
+at once. Anything already complete on disk is skipped, so re-running is
+cheap, and a run that had a failure exits non-zero and names what is missing
+rather than leaving a sample silently absent.
+
+`--dry-run` prints the route and size per bioassay and the total still to
+download. `--slices-only` takes the cheap route for everything that has an
+index and skips the rest; the skipped samples are named, since they will be
+absent from the results. The free-space check covers only the whole
+downloads.
 
 Three things the script handles that are easy to get wrong by hand.
 
@@ -362,36 +388,19 @@ products; those are reported and skipped rather than silently omitted.
 
 A whole WGS CRAM is 40–58 GB and the pipeline only ever pileups at the ~65
 panel sites, so for a large cohort there is no reason to hold the CRAMs at
-all. `scripts/data/slice_crams.sh` reads each CRAM **in place in S3** through
-a presigned URL and writes out only the reads over the sites BED. The Fisher
-NF1 set is 38 CRAMs, 1.84 TiB whole, on a 1.5 TB volume; sliced it is about
-10 MB, a few hundred KB per sample.
+all. The Fisher NF1 set is 38 CRAMs, 1.84 TiB whole, on a 1.5 TB volume;
+sliced it is about 10 MB, a few hundred KB per sample. That is why the
+`.crai` route is the default and not an option to remember.
 
-```
-bash scripts/data/slice_crams.sh --dry-run    # show the plan, transfer nothing
-bash scripts/data/slice_crams.sh              # slice into data/cram-slices
-```
-
-**Everything sliceable is sliced.** With no arguments the script lists the
-prefixes it is given (`--prefix`, repeatable), and slices every bioassay it
-finds there from that bioassay's **newest CRAM that has a `.crai` beside
-it**. Superseded alignments are not sliced — the newest object is the one
-meant, and an older one can carry a different donor's `@RG SM` tag, which is
-what happened with `BA_P5G8YSWE`. A bioassay whose CRAMs have no index at all
-cannot be sliced (slicing seeks through the `.crai`) and is named in the
-output rather than passed over quietly; fetch and index those instead.
+**The index decides the route, never which object is the right one.** The
+newest CRAM wins whether or not it has an index: an older, indexed CRAM is
+never preferred to a newer, unindexed one, because that would trade a 10 MB
+download for exactly the `@RG SM` mix-up described above. A bioassay whose
+newest CRAM has no `.crai` is downloaded whole and indexed here instead.
 
 Which CRAM belongs to a bioassay is decided in
-`scripts/data/lib/s3-crams.sh`, shared with `fetch_crams.sh`, so slicing and
-downloading can never end up on different files for one sample.
-
-The host side does the S3 calls, because htslib cannot read the SSO
-credential cache; the `samtools` work runs in the project container, which
-the script starts itself. `--manifest` is **optional** and is only a filter:
-give it a TSV with a `Bioassay_ID` column to slice just those bioassays
-(`manifests/` is gitignored, so no such file ships with the repo). `--bed`
-names the sites, `--dest` where the slices land, `--jobs` how many run at
-once.
+`scripts/data/lib/s3-crams.sh`, so the rule is in one place and the two
+routes cannot end up on different files for one sample.
 
 One thing to keep: the `samtools view` call uses `-M`. Without it `-L`
 streams the entire object and filters as it goes — 10m23s and 46 GB of
@@ -405,11 +414,10 @@ how a cohort of whole CRAMs and a cohort of slices are scored into one table.
 ### Indexing
 
 Most CRAMs in the bucket have no `.crai`, and step `01` cannot run without
-one. Call this from INSIDE the docker container: 
-
-```
-scripts/data/index_crams.sh
-```
+one. Nothing to do by hand: a CRAM that comes down whole is indexed by
+`get_crams.sh` as part of fetching it, and a sliced CRAM is indexed where it
+is cut. Either way what lands in `--dest` is already usable by `01`, and the
+run's closing listing says `indexed` or `NO INDEX` per file.
 
 ### Reference genome
 
@@ -650,8 +658,8 @@ scripts/00-run-identity-check.sh
 A CRAM whose VCF already exists in `--vcf-dir` is skipped; `--with-call`
 forces a recall. Add a CRAM to `data/cram` and it is picked up on the next
 run. `01` seeks to the 65 panel sites through the `.crai`, so a ~30 GB WGS
-CRAM takes seconds, not hours — the CRAM has to be indexed for that, which is
-what `scripts/data/index_crams.sh` is for.
+CRAM takes seconds, not hours — the CRAM has to be indexed for that, which
+`scripts/data/get_crams.sh` has already done for anything it put there.
 
 **Step `03` exits non-zero if any sample — sequencing or array — yields no
 usable genotype at the panel sites**, and refuses to run at all if `bcftools`
@@ -714,10 +722,9 @@ aws s3 sync s3://bti-openaccess-us-east-1-bti-bfx/tmp-methyl-snps/ data/ \
   --profile cnh-sso --exclude "*methyl-snp*"
 aws s3 sync s3://bti-openaccess-us-east-1-bti-bfx/tmp-methyl-snps/ data/methylation-snps/ \
   --profile cnh-sso --exclude "*" --include "*methyl-snp*"
-bash scripts/data/fetch_crams.sh
+bash scripts/data/get_crams.sh
 
 # from here on, inside the container
-scripts/data/index_crams.sh
 scripts/00-run-identity-check.sh --array-vs-array
 ```
 
@@ -783,7 +790,8 @@ given.
 **2. The sequencing side.** Either:
 
 * **CRAMs** — put them in a directory and pass `--cram-dir`, with `.crai`
-  beside each one (`scripts/data/index_crams.sh` builds any that are
+  beside each one (`scripts/data/get_crams.sh` indexes whatever it fetches;
+  for CRAMs from elsewhere, `samtools index` any that are
   missing). `01` calls each into `--vcf-dir`.
 * **VCFs you already have** — put them in `--vcf-dir` and pass an empty
   `--cram-dir`, so `01` has nothing to do. They must carry records at the

@@ -1,6 +1,7 @@
-# Which CRAM in S3 belongs to a bioassay. Sourced by fetch_crams.sh and
-# slice_crams.sh so that downloading and slicing can never pick different
-# files for the same sample.
+# Which CRAM in S3 belongs to a bioassay. Sourced by get_crams.sh, which
+# slices in place or downloads whole depending on whether the object has an
+# index -- the rule below decides WHICH object, never which route, so the two
+# can never end up on different files for the same sample.
 #
 # A bioassay can have several CRAM objects, sometimes spread across prefixes
 # -- an earlier alignment in one and a re-alignment in another. The newest
