@@ -127,11 +127,12 @@ bcftools_failure <- function(path, r) {
 # where both clear the site floor the sample ties with itself and `margin`
 # collapses to 0 on a correct call.
 #
-# The rule is most panel records, and it is always logged: a resequenced
-# sample called against the same panel is exactly the case record count
-# cannot settle, and there the newer file is the one meant. A multi-sample
-# file is never folded away -- the other samples in it would go with it -- so
-# those are reported and left alone.
+# The rule is the newest file, and it is always logged: a resequenced sample
+# called against the same panel is the common case, and there the newer file
+# is the one meant whether or not it carries more of the panel. The panel
+# record count is the tie-break, for files sharing a date or carrying none. A
+# multi-sample file is never folded away -- the other samples in it would go
+# with it -- so those are reported and left alone.
 #
 # "Newer" is read from the _YYYYMMDD stamp these filenames carry, not from
 # file.mtime: mtime is when the file was downloaded or checked out, which says
@@ -174,7 +175,7 @@ dedupe_by_bioassay <- function(kept) {
       next
     }
     dt <- vcf_file_date(paths)
-    best <- ix[order(-n, -dt, -as.numeric(file.mtime(paths)),
+    best <- ix[order(-dt, -n, -as.numeric(file.mtime(paths)),
                      na.last = TRUE)][1]
     message("       scoring ", id, " from ", basename(kept[[best]]$path), " (",
             kept[[best]]$n, " records); ignoring ",

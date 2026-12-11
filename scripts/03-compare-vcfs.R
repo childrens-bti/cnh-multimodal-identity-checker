@@ -69,11 +69,17 @@ option_list <- list(
               help = "TSV of every array x sequencing pair, grouped per array
               sample with the strongest hit first and ranked within the
               group. The single array-vs-sequencing output"),
-  # Both defaults are calibrated against the four EPICv1/EPICv2 pairs of the
-  # same donors in the test manifest (GEO GSM9038234-41). Those four score
-  # het_agree 0.863-0.943 over 35-51 shared sites, while all 899 other array
-  # pairs top out at 0.746 -- so 0.8 sits in a clean gap, and a floor above 35
-  # would throw away a true pair.
+  # Both defaults sit in the gap between true and unrelated pairs, measured on
+  # both sides of the comparison.
+  #   array vs sequencing, which is what they actually gate: of the 4,096
+  #     pairs in the committed run, the 46 matches score het_agree 0.898-1.000
+  #     and the highest non-matching pair reaches 0.729.
+  #   array vs array, which is where the site floor was set: the four
+  #     EPICv1/EPICv2 pairs of the same donors in the test manifest (GEO
+  #     GSM9038234-41) score 0.863-0.943 over 35-51 shared sites, so a floor
+  #     above 35 would throw away a true pair, while the unrelated array pairs
+  #     top out at 0.744 over the autosomes.
+  # Both sets were scored with chrX still counted; see --include_sex_chrom.
   make_option("--concordance_at", type = "double", default = 0.8,
               help = "concordance at or above this is required for a MATCH,
               alongside --match_at on het_agree. het_agree cannot see an

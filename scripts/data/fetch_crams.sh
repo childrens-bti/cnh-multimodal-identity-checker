@@ -22,15 +22,14 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "${REPO}/scripts/data/lib/s3-crams.sh"
 
 # Harmonized CRAMs are split across more than one prefix, and the same
 # bioassay can appear under several of them -- an earlier alignment in one, a
 # re-alignment in another. Every prefix is searched for every bioassay and the
-# newest object wins, so nothing here is keyed to a particular sample.
-#
-# Taking the newest matters beyond tidiness: a superseded alignment can carry
-# an @RG SM tag naming a different donor, and bcftools mpileup copies SM into
-# the VCF, which would report one donor's genotypes under another's name.
+# newest object wins, so nothing here is keyed to a particular sample. That
+# choice lives in s3_cram_plan, shared with slice_crams.sh, so downloading
+# and slicing cannot end up on different files for one sample.
 PREFIXES=(
   "s3://bti-private-us-east-1-prd-fonseca-lab/rare-brain-tumor-program/harmonized"
   "s3://bti-private-us-east-1-prd-fonseca-lab/harmonized"
@@ -45,7 +44,7 @@ while [[ $# -gt 0 ]]; do
     --bioassay) SAMPLES+=("$2"); shift 2 ;;
     --dest)     DEST="$2"; shift 2 ;;
     --dry-run)  DRY_RUN=1; shift ;;
-    -h|--help)  sed -n '2,17p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help)  sed -n '2,21p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -90,44 +89,25 @@ aws sts get-caller-identity --profile "$PROFILE" >/dev/null 2>&1 || {
 }
 
 # ---- resolve ------------------------------------------------------------
+# plan: bioassay<TAB>cram<TAB>size<TAB>crai_or_dash<TAB>crai_size<TAB>prefix
+# The index is optional here -- 01 needs one, but a CRAM with none in S3 is
+# still worth downloading and indexing locally, which is what index_crams.sh
+# is for.
 echo "==> resolving ${#SAMPLES[@]} bioassay(s)"
-plan=""        # bioassay<TAB>cram<TAB>size<TAB>crai_or_dash<TAB>crai_size<TAB>s3_prefix
+filter="$(mktemp)"; trap 'rm -f "$filter"' EXIT
+printf '%s\n' "${SAMPLES[@]}" > "$filter"
+plan="$(s3_cram_plan "$PROFILE" 0 "$filter" "${PREFIXES[@]}")"
+plan="${plan}"$'\n'
+
 total=0
+while IFS=$'\t' read -r ba cram cram_size crai crai_size src; do
+  [[ -n "$ba" ]] || continue
+  total=$(( total + cram_size + crai_size ))
+done <<<"$plan"
+
 missing=()
 for ba in "${SAMPLES[@]}"; do
-  # Pool every prefix, then take the newest .cram across all of them. "Newest"
-  # is the _YYYYMMDD stamp in the object name where there is one, because that
-  # is when the sample was aligned; S3 LastModified only says when the object
-  # was written to this bucket, which a copy or a restore resets. Objects with
-  # no stamp fall back to LastModified and so sort below any that have one.
-  cands=""
-  for src in "${PREFIXES[@]}"; do
-    # A prefix that holds nothing for this bioassay makes `aws s3 ls` exit 1,
-    # which is a normal result here, not a failure -- hence the `|| true`.
-    cands+="$( { aws s3 ls "${src}/${ba}" --profile "$PROFILE" 2>/dev/null || true; } |
-      awk -v src="$src" '$NF ~ /\.cram$/ {
-        d = 0
-        if (match($NF, /_(19|20)[0-9]{6}([^0-9]|$)/)) d = substr($NF, RSTART+1, 8) + 0
-        printf "%d\t%s %s\t%s\t%s\t%s\n", d, $1, $2, $3, $NF, src
-      }')"$'\n'
-  done
-  cram_line="$(grep -v '^[[:space:]]*$' <<<"$cands" | sort -k1,1n -k2,2 | tail -1)"
-  if [[ -z "$cram_line" ]]; then
-    missing+=("$ba")
-    continue
-  fi
-  IFS=$'\t' read -r _ _ cram_size cram_name src <<<"$cram_line"
-  crai_line="$( { aws s3 ls "${src}/${cram_name}.crai" --profile "$PROFILE" 2>/dev/null || true; } |
-    awk -v n="${cram_name}.crai" '$NF == n')"
-  if [[ -n "$crai_line" ]]; then
-    crai_name="${cram_name}.crai"
-    crai_size="$(awk '{print $3}' <<<"$crai_line")"
-  else
-    crai_name="-"
-    crai_size=0
-  fi
-  plan+="${ba}	${cram_name}	${cram_size}	${crai_name}	${crai_size}	${src}"$'\n'
-  total=$(( total + cram_size + crai_size ))
+  grep -q "^${ba}	" <<<"$plan" || missing+=("$ba")
 done
 
 printf '\n%-14s %-48s %10s  %s\n' BIOASSAY CRAM SIZE INDEX

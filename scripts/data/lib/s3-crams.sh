@@ -1,0 +1,85 @@
+# Which CRAM in S3 belongs to a bioassay. Sourced by fetch_crams.sh and
+# slice_crams.sh so that downloading and slicing can never pick different
+# files for the same sample.
+#
+# A bioassay can have several CRAM objects, sometimes spread across prefixes
+# -- an earlier alignment in one and a re-alignment in another. The newest
+# wins, and "newest" is the _YYYYMMDD stamp in the object name rather than
+# S3's LastModified, which a copy or a restore resets.
+#
+# Taking the newest matters beyond tidiness: a superseded alignment can carry
+# an @RG SM tag naming a DIFFERENT donor, and bcftools mpileup copies SM into
+# the VCF, which reports one donor's genotypes under another's name. That is
+# what happened with BA_P5G8YSWE, whose 2025-05-03 alignment is tagged
+# BA_3QEZG9N8 (RR199 normal).
+#
+# s3_cram_plan PROFILE REQUIRE_INDEX FILTER_FILE PREFIX [PREFIX...]
+#   REQUIRE_INDEX  1 to consider only CRAMs that have a .crai beside them
+#                  (slicing seeks through the index and cannot work without
+#                  one); 0 to take the newest either way and let the caller
+#                  index it afterwards.
+#   FILTER_FILE    file of bioassay ids, one per line, to restrict to; "-"
+#                  or an empty file means every bioassay found.
+#
+# Writes one tab-separated line per bioassay on stdout:
+#   bioassay  cram  cram_size  crai_or_dash  crai_size  prefix
+# in bioassay order. Progress goes to stderr, so the caller can capture
+# stdout whole.
+s3_cram_plan () {
+  local profile="$1" require_index="$2" filter_file="$3"; shift 3
+  local listing; listing="$(mktemp)"
+  local src
+  for src in "$@"; do
+    echo "    listing ${src}/" >&2
+    # A prefix holding nothing is a normal result here, not a failure.
+    { aws s3 ls "${src}/" --profile "$profile" 2>/dev/null || true; } |
+      awk -v src="$src" 'NF >= 4 {print $1"\t"$2"\t"$3"\t"$4"\t"src}' >> "$listing"
+  done
+
+  awk -F'\t' -v require_index="$require_index" -v filter_file="$filter_file" '
+    BEGIN {
+      use_filter = 0
+      if (filter_file != "-" && filter_file != "") {
+        while ((getline line < filter_file) > 0)
+          if (line != "") { want[line] = 1; use_filter = 1 }
+      }
+    }
+    {
+      name = $4
+      if (name ~ /\.cram\.crai$/) { crai_size[$5 "\t" name] = $3; next }
+      if (name !~ /\.cram$/) next
+      if (match(name, /^B[AS]_[A-Za-z0-9]+/) == 0) next
+      ba = substr(name, RSTART, RLENGTH)
+      if (use_filter && !(ba in want)) next
+      # The _YYYYMMDD stamp when the name carries one; an unstamped object
+      # scores 0 and so sorts below any that is stamped, falling back to
+      # LastModified against other unstamped objects.
+      stamp = 0
+      if (match(name, /_(19|20)[0-9]{6}([^0-9]|$)/))
+        stamp = substr(name, RSTART + 1, 8) + 0
+      rank = sprintf("%08d %s %s", stamp, $1, $2)
+      cand[ba, ++n[ba]] = rank "\t" name "\t" $3 "\t" $5
+    }
+    END {
+      for (ba in n) {
+        best = ""; best_rank = ""
+        for (i = 1; i <= n[ba]; i++) {
+          split(cand[ba, i], f, "\t")
+          if (require_index == 1 && !((f[4] "\t" f[2] ".crai") in crai_size)) continue
+          if (best == "" || f[1] > best_rank) { best = cand[ba, i]; best_rank = f[1] }
+        }
+        if (best == "") {
+          # Reported rather than passed over: a bioassay whose CRAMs all lack
+          # an index is a different problem from one with no CRAM at all, and
+          # the caller cannot tell them apart from an empty plan.
+          print "    no .crai beside any CRAM for " ba ", skipped" > "/dev/stderr"
+          continue
+        }
+        split(best, f, "\t")
+        k = f[4] "\t" f[2] ".crai"
+        if (k in crai_size) printf "%s\t%s\t%s\t%s\t%s\t%s\n", ba, f[2], f[3], f[2] ".crai", crai_size[k], f[4]
+        else                printf "%s\t%s\t%s\t%s\t%s\t%s\n", ba, f[2], f[3], "-", 0, f[4]
+      }
+    }' "$listing" | sort -k1,1
+  rm -f "$listing"
+}

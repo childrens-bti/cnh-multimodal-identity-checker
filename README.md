@@ -371,12 +371,26 @@ bash scripts/data/slice_crams.sh --dry-run    # show the plan, transfer nothing
 bash scripts/data/slice_crams.sh              # slice into data/cram-slices
 ```
 
+**Everything sliceable is sliced.** With no arguments the script lists the
+prefixes it is given (`--prefix`, repeatable), and slices every bioassay it
+finds there from that bioassay's **newest CRAM that has a `.crai` beside
+it**. Superseded alignments are not sliced — the newest object is the one
+meant, and an older one can carry a different donor's `@RG SM` tag, which is
+what happened with `BA_P5G8YSWE`. A bioassay whose CRAMs have no index at all
+cannot be sliced (slicing seeks through the `.crai`) and is named in the
+output rather than passed over quietly; fetch and index those instead.
+
+Which CRAM belongs to a bioassay is decided in
+`scripts/data/lib/s3-crams.sh`, shared with `fetch_crams.sh`, so slicing and
+downloading can never end up on different files for one sample.
+
 The host side does the S3 calls, because htslib cannot read the SSO
 credential cache; the `samtools` work runs in the project container, which
-the script starts itself. `--manifest` names the sample list (the default,
-`manifests/fisher-nf1-seq-manifest.tsv`, is **not** in the repo — `manifests/`
-is gitignored), `--bed` the sites, `--dest` where the slices land, `--jobs`
-how many run at once.
+the script starts itself. `--manifest` is **optional** and is only a filter:
+give it a TSV with a `Bioassay_ID` column to slice just those bioassays
+(`manifests/` is gitignored, so no such file ships with the repo). `--bed`
+names the sites, `--dest` where the slices land, `--jobs` how many run at
+once.
 
 One thing to keep: the `samtools view` call uses `-M`. Without it `-L`
 streams the entire object and filters as it goes — 10m23s and 46 GB of
@@ -864,13 +878,15 @@ and the truth set is now on both sides of the comparison.
 **Array vs array.** The test manifest contains four donors run on both
 EPICv1 and EPICv2 (GEO `GSM9038234`–`41`). All four score `het_agree`
 0.863–0.943 over 35–51 shared sites, while the other array pairs top out at
-**0.746** — a clean gap, so 0.8 separates them perfectly, and a site floor
-above 35 would discard a true pair. Cross-array-type comparisons are limited
+**0.744** over the autosomes — a clean gap, so 0.8 separates them perfectly,
+and a site floor above 35 would discard a true pair. (0.746 with chrX counted
+as well, a male–male pair; see *chrX is counted, not scored*.) Cross-array-type comparisons are limited
 to the probes both arrays carry, which is why they share fewer sites than an
 array-vs-WGS comparison (58–62 of 65).
 
-**Array vs sequencing.** The committed run scores 64 array samples against 64
-sequencing samples, 4,096 pairs. 46 of them are called MATCH, covering 24
+**Array vs sequencing.** This is the comparison the thresholds actually gate,
+and the set to read first. The committed run scores 64 array samples against
+64 sequencing samples, 4,096 pairs. 46 of them are called MATCH, covering 24
 distinct array samples across all three platforms — 10 on 450k, 32 on EPICv1,
 4 on EPICv2. They run from `het_agree` **0.898 to 1.000**; the highest
 non-matching pair in the whole table is **0.729**. The gap is wider here than
