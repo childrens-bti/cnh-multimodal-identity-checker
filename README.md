@@ -720,6 +720,35 @@ scripts/data/index_crams.sh
 scripts/00-run-identity-check.sh --array-vs-array
 ```
 
+**The command behind the committed outputs** is the two-cohort one, which
+reads both the test CRAMs and the Fisher NF1 slices and scores all of them
+into one table:
+
+```
+scripts/00-run-identity-check.sh \
+  --prefix test --prefix fisher-nf1 \
+  --cram-dir data/cram --cram-dir data/cram-slices \
+  --array-vs-array \
+  --allow-empty-seq-samples
+```
+
+`--allow-empty-seq-samples` is needed for this set and is not a formality:
+four RNA-Seq samples in `data/vcfs` have no usable genotype at any panel
+site, and without the flag `03` exits non-zero rather than let a sample that
+was never checked pass as a sample that was. They are still in the table,
+with `n_sites = 0` and the call `no_overlap`. Read the flag as "yes, I know
+which samples those are" — which here means the RNA-Seq ones listed in the
+run's own output, not a blanket permission. The first-run command above does
+not pass it, because a first run should stop and show you the list.
+
+A further 22 sequencing samples in that directory reach only one shared
+site, so they are called `insufficient_sites`: their VCFs came from CAVATICA
+and were called against the 20,920-site NGSCheckMate panel
+(`SNP_hg38_liftover_wChr.bed`), which meets the array panel at exactly one
+position. They are reported rather than dropped, but nothing about their
+identity has been established. Re-calling them from their CRAMs with `01`
+is what would check them.
+
 ### Running on your own samples
 
 Nothing above is specific to the test cohort. A run needs three things: the
