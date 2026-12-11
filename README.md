@@ -879,8 +879,8 @@ and the truth set is now on both sides of the comparison.
 EPICv1 and EPICv2 (GEO `GSM9038234`–`41`). All four score `het_agree`
 0.863–0.943 over 35–51 shared sites, while the other array pairs top out at
 **0.744** over the autosomes — a clean gap, so 0.8 separates them perfectly,
-and a site floor above 35 would discard a true pair. (0.746 with chrX counted
-as well, a male–male pair; see *chrX is counted, not scored*.) Cross-array-type comparisons are limited
+and a site floor above 35 would discard a true pair. (With chrX counted as
+well they reach 0.746, a male–male pair; see *chrX is counted, not scored*.) Cross-array-type comparisons are limited
 to the probes both arrays carry, which is why they share fewer sites than an
 array-vs-WGS comparison (58–62 of 65).
 
@@ -888,21 +888,21 @@ array-vs-WGS comparison (58–62 of 65).
 and the set to read first. The committed run scores 64 array samples against
 64 sequencing samples, 4,096 pairs. 46 of them are called MATCH, covering 24
 distinct array samples across all three platforms — 10 on 450k, 32 on EPICv1,
-4 on EPICv2. They run from `het_agree` **0.898 to 1.000**; the highest
-non-matching pair in the whole table is **0.729**. The gap is wider here than
-on the array side, and 0.8 sits inside it with room either way. Every one of
-the 46 carries `n_opposite_hom = 0` and `concordance` equal to `het_agree`,
-which is what makes requiring the second score cost nothing.
+4 on EPICv2. They run from `het_agree` **0.887 to 1.000** over 49–57 sites;
+the highest non-matching pair in the whole table is **0.737**. The gap is
+wider here than on the array side, and 0.8 sits inside it with room either
+way. Every one of the 46 carries `n_opposite_hom = 0` and `concordance`
+equal to `het_agree`, which is what makes requiring the second score cost
+nothing.
 
-**Both sets of figures above are from the committed tables, which were
-scored with chrX still counted.** Rescoring the same inputs with the current
-default — chrX left out, see *chrX is counted, not scored* — changes no call
+**All the figures above are from the committed tables as they stand**, which
+are scored on the autosomes alone — chrX and chrY left out, the current
+default, see *chrX is counted, not scored*. Leaving chrX in changes no call
 anywhere: the same 46 array-vs-sequencing pairs and the same 6 array pairs
-match, over 49–57 sites rather than 56–65. The numbers move as you would
-expect once the easy agreement is gone: matched pairs run 0.887–1.000
-instead of 0.898–1.000, and the highest non-matching pair sits at 0.737
-instead of 0.729. 0.8 is still clear of both by about 0.15. The committed
-tables themselves have not been regenerated.
+match, over 56–65 sites rather than 49–57. The numbers move as you would
+expect once the easy agreement is added back: matched pairs run 0.898–1.000
+instead of 0.887–1.000, and the highest non-matching pair sits at 0.729
+instead of 0.737. 0.8 is clear of both by about 0.15 either way.
 
 Two things that were open in earlier runs are closed by this: 450k and
 EPICv1, which previously had no matched sequencing at all, now each have
