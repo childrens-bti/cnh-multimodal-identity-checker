@@ -170,6 +170,17 @@ done
   echo "  Rscript scripts/lib/make_probe_chemistry.R --sites $SITES_BED \\" >&2
   echo "      --ref $REF --out $PROBE_CHEMISTRY" >&2
   exit 2; }
+# The .fai is needed whatever route the run takes: step 2's placed sites are
+# ordered by it, which happens even when every VCF was supplied and nothing
+# is called. Checked here rather than left to awk, which fails after step 2
+# with "cannot open file" and no indication of what to do about it.
+[[ -s "${REF}.fai" ]] || {
+  echo "no reference index: ${REF}.fai" >&2
+  echo "The placed sites are ordered by it, so it is needed even when the" >&2
+  echo "sequencing VCFs are supplied and no CRAM is called. Build it with:" >&2
+  echo "  samtools faidx ${REF}" >&2
+  echo "or point --ref at a reference that has one beside it." >&2
+  exit 2; }
 mkdir -p "$OUT_DIR" "$VCF_DIR"
 
 shopt -s nullglob
@@ -181,6 +192,13 @@ else
     [[ -d "$d" ]] || { echo "no such --cram-dir: $d" >&2; exit 2; }
     crams+=( "$d"/*.cram )
   done
+fi
+
+# The reference itself is only read when a CRAM is called; a run from
+# existing VCFs needs the index alone.
+if [[ ${#crams[@]} -gt 0 && ! -s "$REF" ]]; then
+  echo "no such --ref: $REF (needed to call ${#crams[@]} CRAM(s))" >&2
+  exit 2
 fi
 
 echo "### 1/3  sequencing VCFs from ${#crams[@]} CRAM(s)"
