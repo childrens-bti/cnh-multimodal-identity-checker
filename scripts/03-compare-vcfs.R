@@ -369,7 +369,22 @@ if (n_unoriented) {
 # 01 writes are named BA_XXXXXXXX.bcf.called.vcf, so [^_] would swallow the
 # .bcf.called suffix and no row would ever join to the manifest. B[AS]_ because
 # Kids First names its samples by biospecimen id (BS_...); see vcf_bioassay().
-seq_col_bioassay <- function(x) sub("^(B[AS]_[A-Za-z0-9]+).*$", "\\1", sub(":.*$", "", x))
+#
+# A multi-sample VCF is keyed file:sample, and there the SAMPLE name is the
+# id: one file holds many bioassays, so its name cannot say which row is
+# which. Taking the file name there reported every sample under the file's
+# own name and the manifest join then failed for all of them. The file name
+# is still the fallback, for a sample column that carries no id of its own.
+seq_col_bioassay <- function(x) {
+  id_of <- function(s) ifelse(grepl("^B[AS]_[A-Za-z0-9]", s),
+                              sub("^(B[AS]_[A-Za-z0-9]+).*$", "\\1", s),
+                              NA_character_)
+  from_file <- id_of(sub(":.*$", "", x))
+  from_sample <- ifelse(grepl(":", x, fixed = TRUE),
+                        id_of(sub("^[^:]*:", "", x)), NA_character_)
+  ifelse(!is.na(from_sample), from_sample,
+         ifelse(!is.na(from_file), from_file, sub(":.*$", "", x)))
+}
 
 # The bioassay id is not a unique key on the sequencing side. read_seq_genotypes
 # keys a multi-sample VCF as file:sample, and seq_col_bioassay strips that
