@@ -155,9 +155,9 @@ platform needs a regeneration run rather than an edit. `02` refuses to run if
 the table's coordinates disagree with the panel BED, and reports any measured
 probe the table does not cover.
 
-Note that the dbSNP allele columns in
-`data/SNP_hg38_liftover_wChr_plus_methyl.bed` are **wrong for many of the
-appended array sites** (it has `rs845016` as C/A, `rs7746156` as T/A,
+Note that the dbSNP allele columns in the old combined panel BED
+(`SNP_hg38_liftover_wChr_plus_methyl.bed`, kept in the S3 prefix) are
+**wrong for many of the appended array sites** (it has `rs845016` as C/A, `rs7746156` as T/A,
 `rs11249206` as C/G, where the sequencing data says C/T, T/C and C/T). All 65
 array sites are transitions. `02` names alleles from the sequencing VCFs and
 falls back to the chemistry table's reference base, never to those columns. 
@@ -296,11 +296,12 @@ start. Neither is rebuilt per run. `panel/array_rs_probe_chemistry.tsv` is
 regenerated only when the platform, manifest, genome build or beta definition
 changes, with `scripts/lib/make_probe_chemistry.R`.
 
-`data/SNP_hg38_liftover_wChr_plus_methyl.bed` and `data/chr_list.txt` are no
-longer used by the pipeline — the first was the NGSCheckMate panel `01` used
-to call, the second the contig list it looped over. Both went when `01`
-switched to one `mpileup -R` pass over the array sites. They are kept in the
-S3 prefix for anyone reproducing the older runs.
+`SNP_hg38_liftover_wChr_plus_methyl.bed` and `chr_list.txt` are no longer
+used by the pipeline — the first was the NGSCheckMate panel `01` used to
+call, the second the contig list it looped over. Both went when `01` switched
+to one `mpileup -R` pass over the array sites, and the BED is no longer
+carried in `data/`. Both remain in the S3 prefix for anyone reproducing the
+older runs.
 
 
 #### Where the methylation data comes from
