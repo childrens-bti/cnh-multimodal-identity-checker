@@ -231,7 +231,7 @@ RStudio Server will be available at `localhost:8787`, or at your EC2 IP if runni
 ```
 .
 ├── data                     # Downloaded inputs: the reference FASTA, and the
-│                            #   cram/, cram-slices/, vcfs/ and
+│                            #   cram/, vcfs/ and
 │                            #   methylation-snps/ directories
 ├── panel                    # Committed: the 65 rs sites BED and the probe
 │                            #   chemistry table. Properties of the arrays,
@@ -280,7 +280,7 @@ aws s3 sync s3://bti-openaccess-us-east-1-bti-bfx/tmp-methyl-snps/ data/methylat
 | --- | --- | --- |
 | `Homo_sapiens_assembly38.fasta` + `.fai` | `data/` | the alignment reference, 3.2 GB |
 | `test-*-methyl-snp{s,-p-values}.parquet` | `data/methylation-snps/` | the `rs` probe betas and detection p-values, six files, one pair per array type |
-| `vcf_sample_map.tsv` | `data/` | bioassay to donor and assay type, which supplies the `seq_assay` column |
+| `combined_seq_manifest.tsv` | `data/` | bioassay to assay type, which supplies the `seq_assay` column |
 
 The panel itself is **not** downloaded — it is committed, in `panel/`:
 
@@ -456,8 +456,11 @@ capture manifests, each padded by 100 bp:
 The one site is rs3818562, a missense variant in *EPS8L3* — which is also the
 single site NGSCheckMate's panel already shared, for the same reason: it is in
 an exon. RNA-Seq is the same or worse, since a site also has to be expressed.
-Observed shared-site counts bear this out: WGS samples share 58–62 of 65,
-while WXS lands at 1–2 and RNA-Seq at 1–3.
+Observed shared-site counts bear this out: in the committed run WGS samples
+share 38–57 sites, against the 57 autosomal sites a 450k or EPICv2 array can
+offer, while the two WXS samples land at 0–1 and are called `no_overlap` or
+`insufficient_sites` throughout. The committed cohort carries no RNA-Seq
+samples.
 
 ## The pipeline
 
@@ -734,28 +737,28 @@ into one table:
 
 ```
 scripts/00-run-identity-check.sh \
-  --prefix test --prefix fisher-nf1 \
-  --cram-dir data/cram --cram-dir data/cram-slices \
+  --prefix test \
+  --cram-dir data/cram \
   --array-vs-array \
   --allow-empty-seq-samples
 ```
 
 `--allow-empty-seq-samples` is needed for this set and is not a formality:
-four RNA-Seq samples in `data/vcfs` have no usable genotype at any panel
-site, and without the flag `03` exits non-zero rather than let a sample that
-was never checked pass as a sample that was. They are still in the table,
-with `n_sites = 0` and the call `no_overlap`. Read the flag as "yes, I know
-which samples those are" — which here means the RNA-Seq ones listed in the
-run's own output, not a blanket permission. The first-run command above does
-not pass it, because a first run should stop and show you the list.
+two WXS samples, `BA_01CEJ746` and `BA_DM2WHGM0`, reach no usable panel site
+against most arrays, and without the flag `03` exits non-zero rather than let
+a sample that was never checked pass as a sample that was. They are still in
+the table, with `n_sites` of 0 or 1 and the call `no_overlap` or
+`insufficient_sites` — 128 rows, which is every WXS row in the table. Read
+the flag as "yes, I know which samples those are" — which here means those
+two, listed in the run's own output, not a blanket permission. The first-run
+command above does not pass it, because a first run should stop and show you
+the list.
 
-A further 22 sequencing samples in that directory reach only one shared
-site, so they are called `insufficient_sites`: their VCFs came from CAVATICA
-and were called against the 20,920-site NGSCheckMate panel
-(`SNP_hg38_liftover_wChr.bed`), which meets the array panel at exactly one
-position. They are reported rather than dropped, but nothing about their
-identity has been established. Re-calling them from their CRAMs with `01`
-is what would check them.
+Neither is a stale VCF: both were called by `01` from their own indexed
+CRAMs in `data/cram`. Exome capture simply does not target the `rs` identity
+probes, which sit largely outside coding exons — see *Why only WGS works*
+above. Nothing about these two samples' identity has been established, and
+re-calling them will not change that; only WGS or an array would.
 
 ### Running on your own samples
 
@@ -888,7 +891,7 @@ says where a pair sits within its group:
   against rank 2 whoever that is, so a donor with more than one sequencing
   sample — a tumour and its matched normal, or a resequenced sample — gives
   `margin` ~0 on a perfectly correct call. RR199 here: `BA_K6FWGWCA` matches
-  `BA_3QEZG9N8` and `BA_Y7YGHM4N` at 0.9667 each, so `margin` is 0. Filtering
+  `BA_3QEZG9N8` and `BA_Y7YGHM4N` at 0.9615 each, so `margin` is 0. Filtering
   on `rank == 1` gives one row per array sample.
 * **the rows below it** are the pairs that lost, kept rather than discarded,
   because a sample can legitimately match more than one sequencing sample: a
@@ -964,16 +967,19 @@ any LOH is shared between them and cancels. So a near-threshold MISMATCH on a
 tumour array means *check further*, not *different donor*; `n_opposite_hom`
 is the column to read next, since LOH produces exclusions at the sites it
 hits. Some of the array-vs-WGS matches here are tumour arrays against a
-normal WGS — RR199 at 0.9667 against both tumour and normal, RR90 at 0.9333
+normal WGS — RR199 at 0.9615 against both tumour and normal, RR90 at 0.9231
 against the germline — and those sit at the low end of the matched range,
 which is the expected direction. Tumour status is not a column in these
 tables, so the set cannot be summarised beyond that; a near-threshold
 MISMATCH on an array known to be a tumour is the case to look at by hand.
 
 `panel/array_rs_sites.bed` is the 65 array `rs` sites on GRCh38, and is what
-the sequencing VCFs are called against. A VCF called against NGSCheckMate's
-own panel instead carries one array site (rs3818562) and the comparison has
-nothing to work with — those samples land in `insufficient_sites`.
+the sequencing VCFs are called against. A sample reaching almost none of
+them lands in `insufficient_sites`, which happens two ways: an exome, whose
+capture kit targets one of the 65 sites (rs3818562), which is where the two
+WXS samples in the committed run end up; or a VCF called against
+NGSCheckMate's own panel, which meets the array panel at that same single
+exonic site. Neither has anything for the comparison to work with.
 
 ## Code Authors
 

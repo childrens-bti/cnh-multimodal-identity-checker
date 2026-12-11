@@ -98,7 +98,7 @@ PROBE_CHEMISTRY=panel/array_rs_probe_chemistry.tsv
 
 # Supplies the seq_assay column (experimental_strategy) only -- the
 # MATCH/MISMATCH call is made from the data. Set to "" to run without it.
-SEQ_MANIFEST=data/vcf_sample_map.tsv
+SEQ_MANIFEST=data/combined_seq_manifest.tsv
 
 # Outputs
 OUT_DIR=outputs
