@@ -174,9 +174,12 @@ dedupe_by_bioassay <- function(kept) {
               "the stale file to score it once.")
       next
     }
+    # -Inf rather than NA for an undated name: na.last would send it to the
+    # end whatever the other keys said, which would hand the choice to a
+    # one-record file just because it carries a date.
     dt <- vcf_file_date(paths)
-    best <- ix[order(-dt, -n, -as.numeric(file.mtime(paths)),
-                     na.last = TRUE)][1]
+    dt[is.na(dt)] <- -Inf
+    best <- ix[order(-dt, -n, -as.numeric(file.mtime(paths)))][1]
     message("       scoring ", id, " from ", basename(kept[[best]]$path), " (",
             kept[[best]]$n, " records); ignoring ",
             paste(basename(vapply(kept[setdiff(ix, best)], function(e) e$path,
