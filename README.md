@@ -918,16 +918,20 @@ and the truth set is now on both sides of the comparison.
 
 **Array vs array.** The test manifest contains four donors run on both
 EPICv1 and EPICv2 (GEO `GSM9038234`–`41`). All four score `het_agree`
-0.863–0.943 over 35–51 shared sites, while the other array pairs top out at
-**0.744** over the autosomes — a clean gap, so 0.8 separates them perfectly,
-and a site floor above 35 would discard a true pair. (With chrX counted as
-well they reach 0.746, a male–male pair; see *chrX is counted, not scored*.) Cross-array-type comparisons are limited
-to the probes both arrays carry, which is why they share fewer sites than an
-array-vs-WGS comparison (58–62 of 65).
+0.891–0.969 over 32–46 shared sites, while the other array pairs top out at
+**0.744** over the autosomes — a clean gap, so 0.8 separates them perfectly.
+The thinnest of the four rests on 32 sites, only two above `--min_sites`
+(30), so a site floor above 32 would discard a true pair; that pair is also
+the one called `TENTATIVE_MATCH` rather than `MATCH`, since 32 sites is below
+the 40-site floor. (With chrX counted as well the unrelated pairs reach
+0.746, a male–male pair; see *chrX is counted, not scored*.)
+Cross-array-type comparisons are limited to the probes both arrays carry,
+which is why they share fewer sites than an array-vs-WGS comparison (49–57
+on the matched pairs).
 
 **Array vs sequencing.** This is the comparison the thresholds actually gate,
 and the set to read first. The committed run scores 64 array samples against
-64 sequencing samples, 4,096 pairs. 46 of them are called MATCH, covering 24
+44 sequencing samples, 2,816 pairs. 46 of them are called MATCH, covering 24
 distinct array samples across all three platforms — 10 on 450k, 32 on EPICv1,
 4 on EPICv2. They run from `het_agree` **0.887 to 1.000** over 49–57 sites;
 the highest non-matching pair in the whole table is **0.737**. The gap is
@@ -939,8 +943,8 @@ nothing.
 **All the figures above are from the committed tables as they stand**, which
 are scored on the autosomes alone — chrX and chrY left out, the current
 default, see *chrX is counted, not scored*. Leaving chrX in changes no call
-anywhere: the same 46 array-vs-sequencing pairs and the same 6 array pairs
-match, over 56–65 sites rather than 49–57. The numbers move as you would
+anywhere: the same 46 array-vs-sequencing pairs and the same six array pairs
+clear both thresholds, over 56–65 sites rather than 49–57. The numbers move as you would
 expect once the easy agreement is added back: matched pairs run 0.898–1.000
 instead of 0.887–1.000, and the highest non-matching pair sits at 0.729
 instead of 0.737. 0.8 is clear of both by about 0.15 either way.
