@@ -459,8 +459,13 @@ an exon. RNA-Seq is the same or worse, since a site also has to be expressed.
 Observed shared-site counts bear this out: in the committed run WGS samples
 share 38–57 sites, against the 57 autosomal sites a 450k or EPICv2 array can
 offer, while the two WXS samples land at 0–1 and are called `no_overlap` or
-`insufficient_sites` throughout. The committed cohort carries no RNA-Seq
-samples.
+`insufficient_sites` throughout.
+
+The committed cohort carries no RNA-Seq samples, but the RNA-Seq case was
+measured separately on five PBTA libraries and comes out the same way: 0–5
+usable sites against the 30 needed, on 49–143M reads at 71–93% unique
+alignment, so it is coverage rather than depth. That experiment, its script
+and its numbers are in [`rna-scope/`](rna-scope/).
 
 ## The pipeline
 

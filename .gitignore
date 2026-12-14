@@ -51,6 +51,8 @@ tools/*
 # rule to override it. Without it a newly added pipeline step is invisible to
 # git rather than committed, which is how one gets lost.
 !scripts/**
+# ...and the same for rna-scope/, which carries a script of its own
+!rna-scope/**
 # harmonized data
 data/*
 !data/.gitkeep
