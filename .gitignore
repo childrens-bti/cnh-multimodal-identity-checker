@@ -26,8 +26,15 @@ tmp/
 *.vcf
 *.gz
 *.zip
-outputs/*
-!outputs/.gitkeep
+
+# ...but outputs/ is the reviewable record of a run and IS tracked: the
+# concordance tables, the array VCFs and the probe chemistry table. This has
+# to sit after the *.vcf rule above in order to override it.
+!outputs/**
+# ...except the array VCFs. 02 regenerates them from the parquets and the
+# panel in one pass, and the reviewable record of a run is the TSV tables,
+# not the VCFs behind them.
+outputs/*.vcf
 params/*
 !params/.gitkeep
 test/
@@ -39,8 +46,13 @@ workflows/*
 !workflows/.gitkeep
 tools/*
 !tools/.gitkeep
-scripts/*
-!scripts/.gitkeep
+# scripts/ is the pipeline itself and IS tracked, including the shell steps
+# the **/*.sh rule above would otherwise catch. This has to sit after that
+# rule to override it. Without it a newly added pipeline step is invisible to
+# git rather than committed, which is how one gets lost.
+!scripts/**
+# ...and the same for rna-scope/, which carries a script of its own
+!rna-scope/**
 # harmonized data
 data/*
 !data/.gitkeep
