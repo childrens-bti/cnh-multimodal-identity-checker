@@ -1,0 +1,33 @@
+# Paths resolve relative to this file. Replace the example CRAM basename.
+# Each CRAM needs an adjacent <name>.cram.crai; the reference needs .fai.
+crams:
+  - class: File
+    path: ../data/cram/BA_EXAMPLE.cram
+reference:
+  class: File
+  path: ../data/Homo_sapiens_assembly38.fasta
+sites:
+  class: File
+  path: ../panel/array_rs_sites.bed
+probe_chemistry:
+  class: File
+  path: ../panel/array_rs_probe_chemistry.tsv
+prefixes: [test]
+parquets:
+  - class: File
+    path: ../data/methylation-snps/test-IlluminaHumanMethylation450k-methyl-snps.parquet
+  - class: File
+    path: ../data/methylation-snps/test-IlluminaHumanMethylation450k-methyl-snp-p-values.parquet
+  - class: File
+    path: ../data/methylation-snps/test-IlluminaHumanMethylationEPIC-methyl-snps.parquet
+  - class: File
+    path: ../data/methylation-snps/test-IlluminaHumanMethylationEPIC-methyl-snp-p-values.parquet
+  - class: File
+    path: ../data/methylation-snps/test-IlluminaHumanMethylationEPICv2-methyl-snps.parquet
+  - class: File
+    path: ../data/methylation-snps/test-IlluminaHumanMethylationEPICv2-methyl-snp-p-values.parquet
+seq_manifest:
+  class: File
+  path: ../data/combined_seq_manifest.tsv
+array_vs_array: false
+gzip_out: false
