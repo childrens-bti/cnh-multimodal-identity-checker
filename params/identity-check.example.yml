@@ -6,12 +6,8 @@ crams:
 reference:
   class: File
   path: ../data/Homo_sapiens_assembly38.fasta
-sites:
-  class: File
-  path: ../panel/array_rs_sites.bed
-probe_chemistry:
-  class: File
-  path: ../panel/array_rs_probe_chemistry.tsv
+# sites and probe_chemistry use the panel files bundled in Docker when omitted.
+# To override either, supply a File object with a path to your custom file.
 prefixes: [test]
 parquets:
   - class: File

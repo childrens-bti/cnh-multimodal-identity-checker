@@ -20,15 +20,17 @@ arguments:
   valueFrom: make_probe_chemistry.R
 - --out
 - array_rs_probe_chemistry.tsv
+- prefix: --sites
+  valueFrom: >-
+    $(inputs.sites ? inputs.sites.path : "/opt/cnh-multimodal-identity-checker/panel/array_rs_sites.bed")
 inputs:
   sites:
-    type: File
-    inputBinding:
-      prefix: --sites
+    type: File?
     label: Array SNP panel BED
     doc: GRCh38 BED containing the array rs identity SNP sites. Keep the .bed suffix so bcftools interprets
-      coordinates correctly. The chemistry table must agree with these coordinates. Supply
-      panel/array_rs_sites.bed explicitly; extra sites not measured by the arrays do not contribute to matching.
+      coordinates correctly. The chemistry table must agree with these coordinates. When omitted, uses
+      /opt/cnh-multimodal-identity-checker/panel/array_rs_sites.bed inside Docker. Extra sites not measured
+      by the arrays do not contribute to matching.
   reference:
     type: File
     inputBinding:

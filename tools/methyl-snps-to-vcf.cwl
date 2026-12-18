@@ -48,6 +48,12 @@ arguments:
 - $(inputs.prefix + "-array_rs_sites.bed")
 - --tidy_out
 - $(inputs.prefix + "-array_genotypes_hg38.tsv")
+- prefix: --sites
+  valueFrom: >-
+    $(inputs.sites ? inputs.sites.path : "/opt/cnh-multimodal-identity-checker/panel/array_rs_sites.bed")
+- prefix: --probe_chemistry
+  valueFrom: >-
+    $(inputs.probe_chemistry ? inputs.probe_chemistry.path : "/opt/cnh-multimodal-identity-checker/panel/array_rs_probe_chemistry.tsv")
 inputs:
   parquets:
     type: File[]
@@ -69,21 +75,19 @@ inputs:
       into a directory for the existing R readers. Array conversion uses them to name alleles and cross-check
       orientation; comparison uses them to score identity.
   sites:
-    type: File
-    inputBinding:
-      prefix: --sites
+    type: File?
     label: Array SNP panel BED
     doc: GRCh38 BED containing the array rs identity SNP sites. Keep the .bed suffix so bcftools interprets
-      coordinates correctly. The chemistry table must agree with these coordinates. Supply
-      panel/array_rs_sites.bed explicitly; extra sites not measured by the arrays do not contribute to matching.
+      coordinates correctly. The chemistry table must agree with these coordinates. When omitted, uses
+      /opt/cnh-multimodal-identity-checker/panel/array_rs_sites.bed inside Docker. Extra sites not measured
+      by the arrays do not contribute to matching.
   probe_chemistry:
-    type: File
-    inputBinding:
-      prefix: --probe_chemistry
+    type: File?
     label: Probe chemistry table
     doc: Probe chemistry TSV describing strand, high-beta allele, and bisulfite confounding per probe
       and platform. Used to orient array genotypes against sequencing REF/ALT. Must follow the repository
-      schema and agree with the panel BED. Supply panel/array_rs_probe_chemistry.tsv explicitly.
+      schema and agree with the panel BED. When omitted, uses
+      /opt/cnh-multimodal-identity-checker/panel/array_rs_probe_chemistry.tsv inside Docker.
   het_min:
     type: double
     inputBinding:

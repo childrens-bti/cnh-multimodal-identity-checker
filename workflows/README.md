@@ -55,7 +55,8 @@ the data inputs declared in their CWL.
 
 Install `cwltool` (for example with `envs/cwl_env.yml`) and Docker. The tools use
 `pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest`;
-the image supplies R, its packages, bcftools, and samtools. CWL loads the required
+the image supplies R, its packages, bcftools, samtools, and the panel BED and
+chemistry TSV under `/opt/cnh-multimodal-identity-checker/panel/`. CWL loads the required
 scripts from this checkout through `$include` and stages them for each tool.
 Packing the workflow embeds those scripts; the Docker image need not contain them.
 Registry access and, on Apple Silicon, support for the Linux amd64 image are needed.
@@ -71,9 +72,12 @@ cwltool --parallel --outdir outputs/cwl workflows/multimodal-identity-check.cwl 
 
 The example names placeholder CRAM data and the expected test parquet filenames;
 it is a template, not a bundled test dataset. File paths in the job YAML resolve
-relative to that YAML file. `sites` and `probe_chemistry` are required file inputs;
-the example explicitly supplies this repository's panel files. On CAVATICA,
-upload both panel files to project storage and select them as task inputs. Pass only the parquet
+relative to that YAML file. `sites` and `probe_chemistry` are optional file overrides;
+when omitted, the tools use the panel files bundled inside Docker. No CWL `File`
+defaults are declared, so CAVATICA does not try to stage those container paths.
+To override either file on CAVATICA, upload it to project storage and select it
+as a task input. Rebuild and publish the image with the bundled panel files and
+update the app revision before using this behavior on CAVATICA. Pass only the parquet
 pairs for array types present in your data. Their basenames must follow the
 existing script's `<prefix>-<manifest-name>-methyl-snp{s,-p-values}.parquet` convention.
 

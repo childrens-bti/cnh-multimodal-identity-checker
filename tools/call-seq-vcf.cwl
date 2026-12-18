@@ -20,6 +20,9 @@ arguments:
   valueFrom: 01-call-seq-vcf.sh
 - --out
 - $(inputs.cram.nameroot + ".bcf.called.vcf")
+- prefix: --bed
+  valueFrom: >-
+    $(inputs.sites ? inputs.sites.path : "/opt/cnh-multimodal-identity-checker/panel/array_rs_sites.bed")
 inputs:
   cram:
     type: File
@@ -32,13 +35,12 @@ inputs:
     doc: One indexed sequencing CRAM. An adjacent <name>.cram.crai is required for indexed access to the
       panel sites. The CRAM basename determines the output VCF filename.
   sites:
-    type: File
-    inputBinding:
-      prefix: --bed
+    type: File?
     label: Array SNP panel BED
     doc: GRCh38 BED containing the array rs identity SNP sites. Keep the .bed suffix so bcftools interprets
-      coordinates correctly. The chemistry table must agree with these coordinates. Supply
-      panel/array_rs_sites.bed explicitly; extra sites not measured by the arrays do not contribute to matching.
+      coordinates correctly. The chemistry table must agree with these coordinates. When omitted, uses
+      /opt/cnh-multimodal-identity-checker/panel/array_rs_sites.bed inside Docker. Extra sites not measured
+      by the arrays do not contribute to matching.
   reference:
     type: File
     inputBinding:

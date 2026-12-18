@@ -116,6 +116,9 @@ RUN R -e "options(repos = BiocManager::repositories()); \
 RUN R -e "remotes::install_github('hhhh5/ewastools', \
   ref = '${EWASTOOLS_SHA}', dependencies = TRUE)"
 
+# Reference panel used when CWL file overrides are omitted.
+COPY panel/array_rs_sites.bed panel/array_rs_probe_chemistry.tsv /opt/cnh-multimodal-identity-checker/panel/
+
 ### Build-time checks
 #####################
 
@@ -133,6 +136,9 @@ RUN R -q -e "pkgs <- c('arrow', 'tidyverse', 'minfi', 'qs2', 'optparse', \
 
 RUN bcftools --version && \
     samtools --version | head -2
+
+RUN test -s /opt/cnh-multimodal-identity-checker/panel/array_rs_sites.bed && \
+    test -s /opt/cnh-multimodal-identity-checker/panel/array_rs_probe_chemistry.tsv
 
 EXPOSE 8787
 
