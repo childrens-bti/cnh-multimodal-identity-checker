@@ -7,6 +7,10 @@ case "$prefix" in
 esac
 if [ -n "$prefix" ]; then prefix="${prefix}_"; fi
 for source in "$@"; do
+  # CWL runners may supply Directory paths with trailing slashes.
+  while [[ "$source" == */ && "$source" != / ]]; do
+    source="${source%/}"
+  done
   target="${prefix}${source##*/}"
   if [ -e "$target" ]; then
     echo "Duplicate output basename: $target" >&2
