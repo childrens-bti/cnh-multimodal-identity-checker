@@ -36,7 +36,7 @@ flowchart LR
 | `methyl-snps-to-vcf.cwl` | `scripts/02-methyl-snps-to-vcf.R` | Array VCF directory, placed BED, and genotype TSV per prefix |
 | `union-placed-sites.cwl` | The BED union from `00` | Deduplicate sites and sort using the reference FAI |
 | `compare-vcfs.cwl` | `scripts/03-compare-vcfs.R` | One comparison across all sequencing and array samples |
-| `prefix-outputs.cwl` | CWL ExpressionTool | Final filename prefix for every workflow output |
+| `prefix-outputs.cwl` | `scripts/04-prefix-outputs.sh` | Final filename prefix for every workflow output |
 | `combine-methyl-snp-parquets.cwl` | `scripts/combine-methyl-snp-parquets.R` | Optional preparation, run separately |
 | `make-probe-chemistry.cwl` | `scripts/lib/make_probe_chemistry.R` | Optional reference preparation, run separately |
 
@@ -116,19 +116,17 @@ in a final step, for example `my-cohort_identity_all_matches.tsv`. This includes
 sequencing VCFs, genotype tables, the union BED, optional and compressed reports,
 and files inside array VCF directories. Exported directory names also receive
 the prefix. Omit the input or leave it empty to retain the original names.
-The value must not contain path separators. An ExpressionTool sets file basenames
-and builds directory listings with renamed files; the CWL runner materializes
-these names when exporting the outputs. This step requires no container or shell
-script. Report contents, including recorded VCF filenames, retain the names used
-during analysis.
+The value must not contain path separators. A CommandLineTool copies the completed
+outputs to their prefixed names, including files inside directories. Report contents,
+including recorded VCF filenames, retain the names used during analysis.
 
 ## Validation performed
 
 The final prefix step passes local CWL executions with multiple sequencing VCFs,
 nested array VCF files and empty directories, an omitted prefix, a prefix containing
 spaces, compressed reports, an optional array-pair report, and no newly called VCFs.
-These checks run the ExpressionTool directly and verify exported output names and
-unchanged file contents. A prefix containing a path separator fails.
+These checks verify output names and unchanged file contents using a temporary tool
+copy with its Docker requirement removed. A prefix containing a path separator fails.
 
 All tool definitions and the workflow pass `cwltool --validate`. Mock executions
 of a temporary copy with container requirements removed exercise two CRAM jobs,

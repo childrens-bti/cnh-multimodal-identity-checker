@@ -1,103 +1,100 @@
 cwlVersion: v1.2
-class: ExpressionTool
+class: CommandLineTool
 label: Prefix workflow output filenames
-doc: Set output basenames to output_basename plus an underscore and the original name. The CWL
-  runner materializes renamed files and directory listings when exporting the workflow outputs.
+doc: Copy the completed analysis outputs and prepend output_basename plus an underscore to every
+  filename and exported directory name. Files inside array VCF directories are also prefixed.
 requirements:
+  DockerRequirement:
+    dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest
   InlineJavascriptRequirement: {}
-  LoadListingRequirement:
-    loadListing: deep_listing
+  InitialWorkDirRequirement:
+    listing:
+    - class: File
+      basename: 04-prefix-outputs.sh
+      contents:
+        $include: ../scripts/04-prefix-outputs.sh
+baseCommand: bash
+arguments:
+- position: -1
+  valueFrom: 04-prefix-outputs.sh
 inputs:
   output_basename:
     type: string?
     default: ''
+    inputBinding:
+      position: 0
+      valueFrom: $(self || "")
     label: Output filename prefix
     doc: Prepend this value plus an underscore to output filenames. Omit or leave empty to retain
       existing names. Path separators are not allowed.
   sequencing_vcfs_in:
     type: File[]
+    inputBinding: {position: 1}
     label: Newly called sequencing VCFs
     doc: Sequencing VCFs produced by the calling step; may be empty.
   array_vcf_dirs_in:
     type: Directory[]
+    inputBinding: {position: 2}
     label: Per-prefix array VCF directories
-    doc: Array VCF directories whose exported names and contained filenames receive the prefix.
+    doc: Array VCF directories to copy, prefixing each directory name and every contained filename.
   array_genotypes_in:
     type: File[]
+    inputBinding: {position: 3}
     label: Per-prefix array genotype tables
     doc: Array genotype TSVs produced by conversion.
   placed_sites_in:
     type: File
+    inputBinding: {position: 4}
     label: Placed array SNP sites
     doc: Combined placed-site BED produced by the union step.
   all_matches_in:
     type: File
+    inputBinding: {position: 5}
     label: Array-versus-sequencing identity report
     doc: Plain or gzip-compressed identity report.
   opposite_hom_sites_in:
     type: File
+    inputBinding: {position: 6}
     label: Opposite homozygote site details
     doc: Plain or gzip-compressed opposite homozygote report.
   array_pairs_in:
     type: File?
+    inputBinding: {position: 7}
     label: Optional array-versus-array identity report
     doc: Optional plain or gzip-compressed report; remains null when absent.
 outputs:
   sequencing_vcfs:
     type: File[]
+    outputBinding:
+      glob: >-
+        $(inputs.sequencing_vcfs_in.map(function(f) { return (inputs.output_basename ? inputs.output_basename + "_" : "") + f.basename; }))
   array_vcf_dirs:
     type: Directory[]
+    outputBinding:
+      glob: >-
+        $(inputs.array_vcf_dirs_in.map(function(f) { return (inputs.output_basename ? inputs.output_basename + "_" : "") + f.basename; }))
   array_genotypes:
     type: File[]
+    outputBinding:
+      glob: >-
+        $(inputs.array_genotypes_in.map(function(f) { return (inputs.output_basename ? inputs.output_basename + "_" : "") + f.basename; }))
   placed_sites:
     type: File
+    outputBinding:
+      glob: >-
+        $((inputs.output_basename ? inputs.output_basename + "_" : "") + inputs.placed_sites_in.basename)
   all_matches:
     type: File
+    outputBinding:
+      glob: >-
+        $((inputs.output_basename ? inputs.output_basename + "_" : "") + inputs.all_matches_in.basename)
   opposite_hom_sites:
     type: File
+    outputBinding:
+      glob: >-
+        $((inputs.output_basename ? inputs.output_basename + "_" : "") + inputs.opposite_hom_sites_in.basename)
   array_pairs:
     type: File?
-
-expression: |
-  ${
-    var basename = inputs.output_basename || "";
-    if (/[\/\\]/.test(basename)) {
-      throw new Error("output_basename must not contain path separators");
-    }
-    var prefix = basename ? basename + "_" : "";
-    function rename(entry, topLevel) {
-      if (entry === null) { return null; }
-      if (Array.isArray(entry)) {
-        return entry.map(function(item) { return rename(item, topLevel); });
-      }
-      if (entry.class === "Directory") {
-        // Anonymous directories let the runner materialize the renamed listing,
-        // rather than copy the original directory with its original filenames.
-        return {
-          "class": "Directory",
-          basename: (topLevel ? prefix : "") + entry.basename,
-          listing: (entry.listing || []).map(function(item) { return rename(item, false); })
-        };
-      }
-      var file = JSON.parse(JSON.stringify(entry));
-      file.basename = prefix + entry.basename;
-      // Keep the source location and let the runner recompute path-derived fields.
-      delete file.path;
-      delete file.dirname;
-      delete file.nameroot;
-      delete file.nameext;
-      if (file.secondaryFiles) {
-        file.secondaryFiles = rename(file.secondaryFiles, false);
-      }
-      return file;
-    }
-    return {
-      sequencing_vcfs: rename(inputs.sequencing_vcfs_in, true),
-      array_vcf_dirs: rename(inputs.array_vcf_dirs_in, true),
-      array_genotypes: rename(inputs.array_genotypes_in, true),
-      placed_sites: rename(inputs.placed_sites_in, true),
-      all_matches: rename(inputs.all_matches_in, true),
-      opposite_hom_sites: rename(inputs.opposite_hom_sites_in, true),
-      array_pairs: rename(inputs.array_pairs_in, true)
-    };
-  }
+    outputBinding:
+      glob: >-
+        $(inputs.array_pairs_in ? [(inputs.output_basename ? inputs.output_basename + "_" : "") + inputs.array_pairs_in.basename] : [])

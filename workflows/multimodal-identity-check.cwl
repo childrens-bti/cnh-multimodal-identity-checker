@@ -330,4 +330,4 @@ steps:
       array_pairs_in: compare/array_pairs
     out: [sequencing_vcfs, array_vcf_dirs, array_genotypes, placed_sites, all_matches, opposite_hom_sites, array_pairs]
     label: Prefix all workflow outputs
-    doc: Set all completed output basenames with an expression after comparison has finished; the CWL runner exports the renamed files.
+    doc: Copy all completed outputs with the requested filename prefix after comparison has finished.
