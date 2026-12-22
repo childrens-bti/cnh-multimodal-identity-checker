@@ -1,5 +1,6 @@
 # Paths resolve relative to this file. Replace the example CRAM basename.
 # Each CRAM needs an adjacent <name>.cram.crai; the reference needs .fai.
+output_basename: test
 crams:
   - class: File
     path: ../data/cram/BA_EXAMPLE.cram

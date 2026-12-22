@@ -25,13 +25,10 @@ requirements:
       basename: 02-methyl-snps-to-vcf.R
       contents:
         $include: ../scripts/02-methyl-snps-to-vcf.R
-    - class: Directory
-      basename: lib
-      listing:
-      - class: File
-        basename: vcf-genotypes.R
-        contents:
-          $include: ../scripts/lib/vcf-genotypes.R
+    # Name the destination explicitly; CAVATICA flattens embedded Directory files.
+    - entryname: lib/vcf-genotypes.R
+      entry:
+        $include: ../scripts/lib/vcf-genotypes.R
     - entry: $(stage("parquets", inputs.parquets))
     - entry: $(stage("seq-vcfs", inputs.seq_vcfs))
 baseCommand: Rscript

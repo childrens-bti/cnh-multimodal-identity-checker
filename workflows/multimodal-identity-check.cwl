@@ -6,11 +6,18 @@ $namespaces:
   sbg: https://sevenbridges.com
 label: Methylation array versus sequencing identity check
 doc: CWL replacement for scripts/00-run-identity-check.sh. Calls each CRAM and converts each prefix independently,
-  unions placed sites, then compares all samples together.
+  unions placed sites, compares all samples together, then optionally prefixes all output filenames.
 requirements:
   ScatterFeatureRequirement: {}
   MultipleInputFeatureRequirement: {}
 inputs:
+  output_basename:
+    type: string?
+    default: ''
+    label: Output filename prefix
+    doc: Final step prepends this value plus an underscore to every output filename, including files
+      inside array VCF directories, and exported directory names. Omit or leave empty to retain
+      existing names. Path separators are not allowed. Report contents retain the analysis filenames.
   crams:
     type: File[]?
     default: []
@@ -182,48 +189,49 @@ inputs:
     label: Compress report tables
     doc: Write report TSVs with gzip compression and append .gz to their filenames. Applies to all_matches,
       opposite_hom_sites, and array_pairs when enabled.
+# Output docs below describe original filenames; output_basename prefixes all exported names.
 outputs:
   sequencing_vcfs:
     type: File[]
-    outputSource: call_seq/vcf
+    outputSource: prefix_outputs/sequencing_vcfs
     label: Newly called sequencing VCFs
     doc: One <CRAM-basename>.bcf.called.vcf per input CRAM. This output contains newly called VCFs only;
       existing_seq_vcfs remain inputs. Empty when no CRAMs are supplied.
   array_vcf_dirs:
     type: Directory[]
-    outputSource: convert_arrays/array_vcf_dir
+    outputSource: prefix_outputs/array_vcf_dirs
     label: Per-prefix array VCF directories
     doc: One <prefix>-array-vcfs directory per cohort prefix, containing oriented GRCh38 genotype VCFs
       for the supported array types present in that cohort.
   array_genotypes:
     type: File[]
-    outputSource: convert_arrays/genotypes
+    outputSource: prefix_outputs/array_genotypes
     label: Per-prefix array genotype tables
     doc: One <prefix>-array_genotypes_hg38.tsv per cohort prefix, recording oriented array SNP calls and
       diagnostic fields.
   placed_sites:
     type: File
-    outputSource: union_sites/sites
+    outputSource: prefix_outputs/placed_sites
     label: Placed array SNP sites
     doc: Array sites actually placed during conversion. The workflow output is array_rs_sites.bed, the
       deduplicated union across cohort prefixes in reference contig and position order; the conversion
       tool emits its per-prefix BED.
   all_matches:
     type: File
-    outputSource: compare/all_matches
+    outputSource: prefix_outputs/all_matches
     label: Array-versus-sequencing identity report
     doc: identity_all_matches.tsv containing every array-versus-sequencing pair, genotype agreement scores,
       site counts, partner rankings, and identity verdicts. The filename ends in .tsv.gz when gzip_out
       is true.
   opposite_hom_sites:
     type: File
-    outputSource: compare/opposite_hom_sites
+    outputSource: prefix_outputs/opposite_hom_sites
     label: Opposite homozygote site details
     doc: identity_opposite_hom_sites.tsv detailing opposite-homozygote disagreements behind n_opposite_hom
       for MATCH and TENTATIVE_MATCH pairs. The filename ends in .tsv.gz when gzip_out is true.
   array_pairs:
     type: File?
-    outputSource: compare/array_pairs
+    outputSource: prefix_outputs/array_pairs
     label: Optional array-versus-array identity report
     doc: identity_array_pairs.tsv containing array-versus-array comparisons when array_vs_array is true.
       Null otherwise. The filename ends in .tsv.gz when gzip_out is true.
@@ -309,3 +317,17 @@ steps:
     label: Compare all samples together
     doc: Collect all cohort array VCFs and all supplied/new sequencing VCFs for one comparison run using
       the combined placed-site BED.
+  prefix_outputs:
+    run: ../tools/prefix-outputs.cwl
+    in:
+      output_basename: output_basename
+      sequencing_vcfs_in: call_seq/vcf
+      array_vcf_dirs_in: convert_arrays/array_vcf_dir
+      array_genotypes_in: convert_arrays/genotypes
+      placed_sites_in: union_sites/sites
+      all_matches_in: compare/all_matches
+      opposite_hom_sites_in: compare/opposite_hom_sites
+      array_pairs_in: compare/array_pairs
+    out: [sequencing_vcfs, array_vcf_dirs, array_genotypes, placed_sites, all_matches, opposite_hom_sites, array_pairs]
+    label: Prefix all workflow outputs
+    doc: Set all completed output basenames with an expression after comparison has finished; the CWL runner exports the renamed files.

@@ -25,13 +25,10 @@ requirements:
       basename: 03-compare-vcfs.R
       contents:
         $include: ../scripts/03-compare-vcfs.R
-    - class: Directory
-      basename: lib
-      listing:
-      - class: File
-        basename: vcf-genotypes.R
-        contents:
-          $include: ../scripts/lib/vcf-genotypes.R
+    # Name the destination explicitly; CAVATICA flattens embedded Directory files.
+    - entryname: lib/vcf-genotypes.R
+      entry:
+        $include: ../scripts/lib/vcf-genotypes.R
     - entry: ${ var files = []; inputs.array_vcf_dirs.forEach(function(d) { files = files.concat(d.listing.filter(function(f)
         { return f.class === "File" && /-methyl-snp-genotypes\.hg38\.vcf$/.test(f.basename); })); });
         return stage("array-vcfs", files); }
