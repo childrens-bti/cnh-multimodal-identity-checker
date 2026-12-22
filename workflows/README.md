@@ -61,7 +61,7 @@ the data inputs declared in their CWL.
 ## Run
 
 Install `cwltool` (for example with `envs/cwl_env.yml`) and Docker. The tools use
-`pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest`;
+`pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0`;
 the image supplies R, its packages, bcftools, samtools, and the panel BED and
 chemistry TSV under `/opt/cnh-multimodal-identity-checker/panel/`. CWL loads the required
 scripts from this checkout through `$include` and stages them for each tool.

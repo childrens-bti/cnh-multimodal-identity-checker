@@ -204,13 +204,13 @@ git clone git@github.com:childrens-bti/cnh-multimodal-identity-checker.git
 
 2. Pull the docker container:
 ```
-docker pull pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest
+docker pull pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
 ```
 NOTE: if running on a Mac with Apple Silicon chip (M1-M4), please add `--platform linux/amd64`.
 
 3. Start the docker container, from the `cnh-multimodal-identity-checker` folder, run:
 ```
-docker run --platform linux/amd64 --name <CONTAINER_NAME> -d -e PASSWORD=ANYTHING -p 8787:8787 -v $PWD:/home/rstudio/cnh-multimodal-identity-checker pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest
+docker run --platform linux/amd64 --name <CONTAINER_NAME> -d -e PASSWORD=ANYTHING -p 8787:8787 -v $PWD:/home/rstudio/cnh-multimodal-identity-checker pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
 ```
 NOTE: if running on an EC2 instance and using port 80 for RStudio Server, use `-p 80:8787`.
 

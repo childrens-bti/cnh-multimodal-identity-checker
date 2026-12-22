@@ -6,7 +6,7 @@ requirements:
   InlineJavascriptRequirement: {}
   # Use the same project image documented in the repository README.
   DockerRequirement:
-    dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest
+    dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
   # File contents keep shell substitutions literal during CWL staging.
   InitialWorkDirRequirement:
     listing:

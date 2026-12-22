@@ -5,7 +5,7 @@ doc: Copy the completed analysis outputs and prepend output_basename plus an und
   filename and exported directory name. Files inside array VCF directories are also prefixed.
 requirements:
   DockerRequirement:
-    dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest
+    dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
   InlineJavascriptRequirement: {}
   InitialWorkDirRequirement:
     listing:

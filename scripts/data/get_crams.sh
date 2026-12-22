@@ -59,7 +59,7 @@ source "${REPO}/scripts/data/lib/s3-crams.sh"
 # --prefix replaces it.
 PREFIXES=()
 PROFILE="${AWS_PROFILE_OVERRIDE:-cnh-sso}"
-IMAGE="pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest"
+IMAGE="pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0"
 REF_NAME="Homo_sapiens_assembly38.fasta"
 
 BED="${REPO}/panel/array_rs_sites.bed"

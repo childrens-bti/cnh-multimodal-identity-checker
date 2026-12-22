@@ -6,7 +6,7 @@ label: Union placed sites in reference contig order
 requirements:
   # Use the same project image documented in the repository README.
   DockerRequirement:
-    dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest
+    dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
   InlineJavascriptRequirement: {}
 baseCommand:
 - bash

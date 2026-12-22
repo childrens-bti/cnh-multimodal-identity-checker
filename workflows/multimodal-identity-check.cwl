@@ -4,6 +4,9 @@ cwlVersion: v1.2
 class: Workflow
 $namespaces:
   sbg: https://sevenbridges.com
+"sbg:links":
+- id: 'https://github.com/childrens-bti/cnh-multimodal-identity-checker/releases/tag/v1.0.0'
+  label: github-release
 label: Methylation array versus sequencing identity check
 doc: CWL replacement for scripts/00-run-identity-check.sh. Calls each CRAM and converts each prefix independently,
   unions placed sites, compares all samples together, then optionally prefixes all output filenames.
