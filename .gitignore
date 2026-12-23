@@ -35,8 +35,11 @@ tmp/
 # panel in one pass, and the reviewable record of a run is the TSV tables,
 # not the VCFs behind them.
 outputs/*.vcf
+outputs/**/*.vcf
+outputs/**/*.vcf.gz
 params/*
 !params/.gitkeep
+!params/*.example.yml
 test/
 logs/*
 !logs/.gitkeep
@@ -44,8 +47,11 @@ sbg-hints/*
 !sbg-hints/.gitkeep
 workflows/*
 !workflows/.gitkeep
+!workflows/*.cwl
+!workflows/README.md
 tools/*
 !tools/.gitkeep
+!tools/*.cwl
 # scripts/ is the pipeline itself and IS tracked, including the shell steps
 # the **/*.sh rule above would otherwise catch. This has to sit after that
 # rule to override it. Without it a newly added pipeline step is invisible to

@@ -204,13 +204,13 @@ git clone git@github.com:childrens-bti/cnh-multimodal-identity-checker.git
 
 2. Pull the docker container:
 ```
-docker pull pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest
+docker pull pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
 ```
 NOTE: if running on a Mac with Apple Silicon chip (M1-M4), please add `--platform linux/amd64`.
 
 3. Start the docker container, from the `cnh-multimodal-identity-checker` folder, run:
 ```
-docker run --platform linux/amd64 --name <CONTAINER_NAME> -d -e PASSWORD=ANYTHING -p 8787:8787 -v $PWD:/home/rstudio/cnh-multimodal-identity-checker pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:latest
+docker run --platform linux/amd64 --name <CONTAINER_NAME> -d -e PASSWORD=ANYTHING -p 8787:8787 -v $PWD:/home/rstudio/cnh-multimodal-identity-checker pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
 ```
 NOTE: if running on an EC2 instance and using port 80 for RStudio Server, use `-p 80:8787`.
 
@@ -239,7 +239,6 @@ RStudio Server will be available at `localhost:8787`, or at your EC2 IP if runni
 │                            #   not of a cohort, so shared by every run
 ├── Dockerfile
 ├── envs                     # Conda environments with tools for local testing
-├── main_workflow.cwl        # Main workflow wrapper
 ├── manifests                # Intermediate manifest files
 ├── outputs                  # Workflow output files
 ├── params                   # Workflow input parameter yaml files
@@ -248,10 +247,26 @@ RStudio Server will be available at `localhost:8787`, or at your EC2 IP if runni
 │   └── lib                  #   shared readers, sourced not run, plus
 │                            #   make_probe_chemistry.R, run once per platform
 ├── tools                    # CWL CommandLineTool definitions
-├── workflows                # CWL workflows/subworkflows
+├── workflows                # CWL workflows/subworkflows, including multimodal-identity-check.cwl
 ├── LICENSE
 └── README.md
 ```
+
+## Running with CWL
+
+[`workflows/multimodal-identity-check.cwl`](workflows/multimodal-identity-check.cwl) wraps the analysis scripts as individual
+CWL tools, scatters sequencing calls over CRAMs and array conversions over cohort
+prefixes, then compares all samples together. See [the CWL guide](workflows/README.md)
+for the graph, tool mappings, input requirements, and validation status. Start with
+[`params/identity-check.example.yml`](params/identity-check.example.yml).
+
+```bash
+cwltool --validate workflows/multimodal-identity-check.cwl
+cwltool --parallel --outdir outputs/cwl workflows/multimodal-identity-check.cwl params/identity-check.example.yml
+```
+
+Edit the example's input paths before running. The CWL tools use the project Docker
+image and bundle only their required scripts and shared R library using `$include`.
 
 ## Getting the inputs
 
