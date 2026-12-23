@@ -7,6 +7,15 @@ requirements:
   # Use the same project image documented in the repository README.
   DockerRequirement:
     dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
+  ResourceRequirement:
+    coresMin: 1
+    ramMin: 2048
+    # MiB: staged CRAM/reference/index sizes plus 1 GiB for small outputs.
+    tmpdirMin: 1024
+    outdirMin: ${ var bytes = (inputs.cram.size || 0) + (inputs.reference.size || 0);
+      [inputs.cram, inputs.reference].forEach(function(f) {
+        (f.secondaryFiles || []).forEach(function(s) { bytes += s.size || 0; });
+      }); return Math.ceil(bytes / 1048576) + 1024; }
   # File contents keep shell substitutions literal during CWL staging.
   InitialWorkDirRequirement:
     listing:
@@ -24,6 +33,10 @@ arguments:
   valueFrom: >-
     $(inputs.sites ? inputs.sites.path : "/opt/cnh-multimodal-identity-checker/panel/array_rs_sites.bed")
 inputs:
+  validated:
+    type: boolean
+    default: true
+    doc: Workflow dependency on successful preflight validation; no command-line argument.
   cram:
     type: File
     inputBinding:

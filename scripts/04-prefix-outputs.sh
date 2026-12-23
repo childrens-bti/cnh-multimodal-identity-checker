@@ -2,9 +2,10 @@
 set -euo pipefail
 prefix="$1"
 shift
-case "$prefix" in
-  */*|*\\*) echo 'output_basename must not contain path separators' >&2; exit 1 ;;
-esac
+if [[ "$prefix" == *[!a-zA-Z0-9._-]* ]]; then
+  echo 'output_basename may contain only letters, digits, dot, underscore and hyphen' >&2
+  exit 1
+fi
 if [ -n "$prefix" ]; then prefix="${prefix}_"; fi
 for source in "$@"; do
   # CWL runners may supply Directory paths with trailing slashes.
@@ -12,6 +13,9 @@ for source in "$@"; do
     source="${source%/}"
   done
   target="${prefix}${source##*/}"
+  # Sequencing readers recover BA_/BS_ IDs from the start of the VCF basename.
+  # Keep exported sequencing VCF names reusable via existing_seq_vcfs.
+  case "$source" in *.vcf|*.vcf.gz) target="${source##*/}" ;; esac
   if [ -e "$target" ]; then
     echo "Duplicate output basename: $target" >&2
     exit 1

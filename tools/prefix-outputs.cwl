@@ -1,8 +1,8 @@
 cwlVersion: v1.2
 class: CommandLineTool
 label: Prefix workflow output filenames
-doc: Copy the completed analysis outputs and prepend output_basename plus an underscore to every
-  filename and exported directory name. Files inside array VCF directories are also prefixed.
+doc: Copy the completed analysis outputs and prepend output_basename plus an underscore to report and array
+  filenames and exported directory name. Files inside array VCF directories are also prefixed.
 requirements:
   DockerRequirement:
     dockerPull: pgc-images.sbgenomics.com/childrens-bti/cnh-multimodal-identity-checker:v1.0.0
@@ -26,12 +26,13 @@ inputs:
       valueFrom: $(self || "")
     label: Output filename prefix
     doc: Prepend this value plus an underscore to output filenames. Omit or leave empty to retain
-      existing names. Path separators are not allowed.
+      existing names. Only letters, digits, dot, underscore and hyphen are allowed.
+      Sequencing VCF basenames are preserved for reuse.
   sequencing_vcfs_in:
     type: File[]
     inputBinding: {position: 1}
     label: Newly called sequencing VCFs
-    doc: Sequencing VCFs produced by the calling step; may be empty.
+    doc: Sequencing VCFs produced by the calling step; may be empty. Copied with their original basenames.
   array_vcf_dirs_in:
     type: Directory[]
     inputBinding: {position: 2}
@@ -67,7 +68,7 @@ outputs:
     type: File[]
     outputBinding:
       glob: >-
-        $(inputs.sequencing_vcfs_in.map(function(f) { return (inputs.output_basename ? inputs.output_basename + "_" : "") + f.basename; }))
+        $(inputs.sequencing_vcfs_in.map(function(f) { return f.basename; }))
   array_vcf_dirs:
     type: Directory[]
     outputBinding:

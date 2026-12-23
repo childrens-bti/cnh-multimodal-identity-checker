@@ -1,5 +1,7 @@
 # Paths resolve relative to this file. Replace the example CRAM basename.
 # Each CRAM needs an adjacent <name>.cram.crai; the reference needs .fai.
+# Prefix reports and array outputs; sequencing VCFs retain BA_/BS_ basenames.
+# Only letters, digits, dot, underscore and hyphen are allowed.
 output_basename: test
 crams:
   - class: File
@@ -28,3 +30,8 @@ seq_manifest:
   path: ../data/combined_seq_manifest.tsv
 array_vs_array: false
 gzip_out: false
+
+# Empty samples fail comparison and return no workflow files by default.
+# Set either allow_empty_* flag to true only after reviewing cohort QC.
+allow_empty_seq_samples: false
+allow_empty_array_samples: false

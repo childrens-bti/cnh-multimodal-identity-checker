@@ -9,18 +9,21 @@ $namespaces:
   label: github-release
 label: Methylation array versus sequencing identity check
 doc: CWL replacement for scripts/00-run-identity-check.sh. Calls each CRAM and converts each prefix independently,
-  unions placed sites, compares all samples together, then optionally prefixes all output filenames.
+  unions placed sites, compares all samples together, then optionally prefixes reports and array outputs. Sequencing VCF basenames remain reusable.
 requirements:
   ScatterFeatureRequirement: {}
   MultipleInputFeatureRequirement: {}
+  StepInputExpressionRequirement: {}
+  InlineJavascriptRequirement: {}
 inputs:
   output_basename:
     type: string?
     default: ''
     label: Output filename prefix
-    doc: Final step prepends this value plus an underscore to every output filename, including files
+    doc: Final step prepends this value plus an underscore to report and array output filenames, including files
       inside array VCF directories, and exported directory names. Omit or leave empty to retain
-      existing names. Path separators are not allowed. Report contents retain the analysis filenames.
+      existing names. Only letters, digits, dot, underscore and hyphen are allowed. Checked before analysis.
+      Sequencing VCF filenames are preserved for reuse. Report contents retain the analysis filenames.
   crams:
     type: File[]?
     default: []
@@ -36,7 +39,8 @@ inputs:
     default: []
     label: Existing sequencing VCFs
     doc: Sequencing VCFs called separately at the array panel sites using the same GRCh38 reference. These
-      join newly called VCFs for array orientation and comparison. Retain FORMAT/AD for depth filtering,
+      join newly called VCFs for array orientation and comparison. Basenames must end in .vcf or .vcf.gz
+      and start with the original BA_/BS_ identifier when using a sequencing manifest. Retain FORMAT/AD for depth filtering,
       and avoid supplying a CRAM for a sample already represented here.
   reference:
     type: File
@@ -60,10 +64,11 @@ inputs:
     label: Methylation SNP parquet files
     doc: SNP beta and detection p-value parquet pairs from methylation preprocessing. Preserve the <prefix>-<manifest-name>-methyl-snps.parquet
       and <prefix>-<manifest-name>-methyl-snp-p-values.parquet basenames. Supply the pairs for the array
-      types present in your data; files staged together must have unique basenames.
+      types present in your data; files staged together must have unique basenames. Preflight rejects
+      files not claimed by a listed prefix and supported array type.
   prefixes:
     type: string[]
-    doc: Unique, nonempty cohort prefixes matching the parquet basenames. Supply at least one prefix.
+    doc: Unique, nonempty cohort prefixes using letters, digits, dot, underscore or hyphen and matching the parquet basenames. Supply at least one prefix.
       The workflow runs the array conversion once per prefix and compares all resulting samples together.
     label: Cohort prefixes
   sites:
@@ -171,14 +176,16 @@ inputs:
     default: false
     label: Allow sequencing samples with no usable genotypes
     doc: Allow successful exit when an individual sequencing sample has no usable panel genotypes. It
-      remains represented in the report with zero sites. By default such samples fail the run; this option
+      remains represented in the report with zero sites. By default such samples fail the run and no workflow outputs are returned; sample names remain
+      in the job log. Enable this flag after reviewing cohort QC. This option
       does not make insufficient data a match.
   allow_empty_array_samples:
     type: boolean?
     default: false
     label: Allow array samples with no usable genotypes
     doc: Allow successful exit when an individual array sample has all its genotypes masked. It remains
-      represented in the report with zero sites. By default such samples fail the run; this option does
+      represented in the report with zero sites. By default such samples fail the run and no workflow outputs are returned; sample names remain
+      in the job log. Enable this flag after reviewing cohort QC. This option does
       not make insufficient data a match.
   include_sex_chrom:
     type: boolean?
@@ -192,7 +199,7 @@ inputs:
     label: Compress report tables
     doc: Write report TSVs with gzip compression and append .gz to their filenames. Applies to all_matches,
       opposite_hom_sites, and array_pairs when enabled.
-# Output docs below describe original filenames; output_basename prefixes all exported names.
+# output_basename prefixes reports and array outputs; sequencing VCF names are preserved.
 outputs:
   sequencing_vcfs:
     type: File[]
@@ -240,10 +247,25 @@ outputs:
       Null otherwise. The filename ends in .tsv.gz when gzip_out is true.
 # Scatter independent calls/conversions, then gather all samples for comparison.
 steps:
+  validate_inputs:
+    run: ../tools/validate-identity-inputs.cwl
+    in:
+      prefixes: prefixes
+      parquet_basenames:
+        source: parquets
+        valueFrom: $(self.map(function(f) { return f.basename; }))
+      seq_vcf_basenames:
+        source: existing_seq_vcfs
+        valueFrom: $((self || []).map(function(f) { return f.basename; }))
+      output_basename: output_basename
+      min_detp: min_detp
+    out: [validated, checked_prefixes, checked_output_basename]
+    label: Reject incomplete or unsupported inputs before calling CRAMs
   call_seq:
     run: ../tools/call-seq-vcf.cwl
     scatter: cram
     in:
+      validated: validate_inputs/validated
       cram: crams
       sites: sites
       reference: reference
@@ -257,7 +279,7 @@ steps:
     scatter: prefix
     in:
       parquets: parquets
-      prefix: prefixes
+      prefix: validate_inputs/checked_prefixes
       # Flatten newly called and supplied VCFs into one collection.
       seq_vcfs:
         source:
@@ -323,7 +345,7 @@ steps:
   prefix_outputs:
     run: ../tools/prefix-outputs.cwl
     in:
-      output_basename: output_basename
+      output_basename: validate_inputs/checked_output_basename
       sequencing_vcfs_in: call_seq/vcf
       array_vcf_dirs_in: convert_arrays/array_vcf_dir
       array_genotypes_in: convert_arrays/genotypes
@@ -332,5 +354,6 @@ steps:
       opposite_hom_sites_in: compare/opposite_hom_sites
       array_pairs_in: compare/array_pairs
     out: [sequencing_vcfs, array_vcf_dirs, array_genotypes, placed_sites, all_matches, opposite_hom_sites, array_pairs]
-    label: Prefix all workflow outputs
-    doc: Copy all completed outputs with the requested filename prefix after comparison has finished.
+    label: Prefix reports and array outputs
+    doc: Copy completed reports and array outputs with the requested filename prefix after comparison.
+      Preserve sequencing VCF basenames for reuse.

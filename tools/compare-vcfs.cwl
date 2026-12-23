@@ -9,6 +9,8 @@ requirements:
       function stage(name, files) {
         var seen = {};
         files.forEach(function(f) {
+          if (name === "seq-vcfs" && !/\.vcf(\.gz)?$/.test(f.basename))
+            throw new Error("Unsupported VCF name: " + f.basename + "; expected .vcf or .vcf.gz");
           if (seen[f.basename]) throw new Error("Duplicate staged basename: " + f.basename);
           seen[f.basename] = true;
         });
@@ -61,7 +63,7 @@ inputs:
   seq_vcfs:
     type: File[]
     label: Sequencing VCFs
-    doc: Sequencing VCFs at the array SNP panel sites, with unique basenames. They are staged together
+    doc: Sequencing VCFs at the array SNP panel sites, with unique basenames ending in .vcf or .vcf.gz. They are staged together
       into a directory for the existing R readers. Array conversion uses them to name alleles and cross-check
       orientation; comparison uses them to score identity.
   sites:

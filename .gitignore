@@ -35,6 +35,8 @@ tmp/
 # panel in one pass, and the reviewable record of a run is the TSV tables,
 # not the VCFs behind them.
 outputs/*.vcf
+outputs/**/*.vcf
+outputs/**/*.vcf.gz
 params/*
 !params/.gitkeep
 !params/*.example.yml
